@@ -1,13 +1,12 @@
 # Blockspression
 
-A block language and a canvas editor for it, for apps that teach with blocks.
-A host gives it the block definitions, and it provides the program types, the editing operations, the `.cadfly` file format, the editor and the walkthrough player.
-It is TypeScript source: import it as `blockspression/src/...` from a project that bundles TypeScript (Vite, esbuild, vitest).
-It needs `pixi.js` (version 8) next to it.
+Blockspression aims to provide a generic block programming environment with features that work nicely for the repository owner's workflows.
+Some day, it might be general-purpose enough for other people to use.
+But for now, it's only intended for use by the repository owner.
+Also, it's very much a work in progress.
+The only reason it's public right now is so that other work-in-progress projects can use it.
 
-`ARCHITECTURE.md` says how it is laid out.
-`npm run check` type-checks it and `npm test` runs its tests.
-It is not ready for npm, so it is installed from GitHub, pinned to a tag.
+Blockspression is not ready to be released on npm.
+For now, if you want to use it, install it from GitHub, pinned to a tag.
 
-[CADFly](https://github.com/mfs409/cadfly) is its first host.
-It is under the MIT license.
+If you want to see it in use, [CADFly](https://github.com/mfs409/cadfly) is its first user.
