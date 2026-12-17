@@ -1,4 +1,4 @@
-import type { Param } from "../../language/types";
+import type { FieldDef } from "../../language/definitions";
 import { grownRects, nearestReaching } from "./reach";
 import { type BlockLayout, type Part, PartKind, type ProgramLayout, type Rect, ScriptHeaderKind, type ScriptLayout } from "./types";
 
@@ -68,8 +68,8 @@ export type Hit =
   | { kind: HitKind.ScriptInputs; scriptId: string; rect: Rect }
   | { kind: HitKind.ScriptRemove; scriptId: string }
   | { kind: HitKind.ScriptHeader; scriptId: string }
-  | { kind: HitKind.Field; blockId: string; param: Param; rect: Rect }
-  | { kind: HitKind.Flag; blockId: string; param: Param }
+  | { kind: HitKind.Field; blockId: string; param: FieldDef; rect: Rect }
+  | { kind: HitKind.Flag; blockId: string; param: FieldDef }
   | { kind: HitKind.Block; blockId: string };
 
 /** Is the point (x, y) inside the rectangle (or on its edge)? */
@@ -86,7 +86,7 @@ const PART_HITS: Partial<Record<PartKind, (b: BlockLayout, part: Part) => Hit>> 
   [PartKind.Fold]: (b) => ({ kind: HitKind.BlockFold, blockId: b.block.id }),
   [PartKind.Eye]: (b) => ({ kind: HitKind.Eye, blockId: b.block.id }),
   [PartKind.Power]: (b) => ({ kind: HitKind.Power, blockId: b.block.id }),
-  [PartKind.Button]: (b) => ({ kind: HitKind.Button, blockId: b.block.id, id: b.def.button!.id }),
+  [PartKind.Button]: (b, part) => ({ kind: HitKind.Button, blockId: b.block.id, id: part.buttonId! }),
   [PartKind.Info]: (b, part) => ({ kind: HitKind.Info, blockId: b.block.id, rect: part.rect }),
 };
 
@@ -119,22 +119,24 @@ function answerFor(b: BlockLayout, part: Part): Hit | undefined {
  * @param min The smallest size a thing to touch is given (meters; 0 for none).
  */
 function hitPart(b: BlockLayout, x: number, y: number, min: number): Hit | undefined {
-  for (const part of b.parts) {
+  const parts = [...b.parts, ...b.slots.flatMap((s) => s.parts)];
+  const rows = [...b.rows, ...b.slots.flatMap((s) => (s.header ? [s.header] : []))];
+  for (const part of parts) {
     if (!rectContains(part.rect, x, y)) continue;
     const answer = answerFor(b, part);
     if (answer) return answer;
   }
   if (min <= 0 || !rectContains(reaching(b.bounds, min), x, y)) return undefined;
   // each part may grow within its own row, among the other parts of the row
-  const rowOf = (p: Part) => b.rows.find((r) => rectContains(r, p.rect.x + p.rect.w / 2, p.rect.y + p.rect.h / 2)) ?? p.rect;
+  const rowOf = (p: Part) => rows.find((r) => rectContains(r, p.rect.x + p.rect.w / 2, p.rect.y + p.rect.h / 2)) ?? p.rect;
   const areas = grownRects(
-    b.parts.map((p) => p.rect),
-    b.parts.map(rowOf),
+    parts.map((p) => p.rect),
+    parts.map(rowOf),
     min,
-    b.parts.map((p) => answerFor(b, p) !== undefined),
+    parts.map((p) => answerFor(b, p) !== undefined),
   );
   return nearestReaching(
-    b.parts.flatMap((p, i) => {
+    parts.flatMap((p, i) => {
       const answer = answerFor(b, p);
       return answer ? [{ area: areas[i], answer }] : [];
     }),
@@ -174,8 +176,8 @@ function headerParts(s: ScriptLayout): { rect: Rect; answer: Hit }[] {
 }
 
 /**
- * Is the point on the frame of a block: any row of its header, its spine or
- * its footer?
+ * Is the point on the frame of a block: any row of its header, the spine or
+ * label strip of a slot, or its footer?
  *
  * @param b The block's layout.
  * @param x Where the pointer is.
@@ -183,7 +185,7 @@ function headerParts(s: ScriptLayout): { rect: Rect; answer: Hit }[] {
  */
 function onFrame(b: BlockLayout, x: number, y: number): boolean {
   for (const r of b.rows) if (rectContains(r, x, y)) return true;
-  return (b.spine !== undefined && rectContains(b.spine, x, y)) || (b.footer !== undefined && rectContains(b.footer, x, y));
+  return b.slots.some((s) => rectContains(s.spine, x, y) || (s.header !== undefined && rectContains(s.header, x, y))) || (b.footer !== undefined && rectContains(b.footer, x, y));
 }
 
 /**

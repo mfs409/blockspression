@@ -31,19 +31,18 @@ export interface EditorHost {
   /** The problem that stopped the program, if there is one. */
   problem(): Problem | undefined;
   /**
-   * The project's STL files, which an import block's file field offers as a
-   * list when the page has no menu of its own
+   * The names of the project's assets of one kind, which an asset field offers
+   * as a list when the page has no menu of its own
    */
-  files?(): string[];
+  assets?(assetKind: string): string[];
   /**
-   * Ask the page to choose a file for an import block's file field: `pick` is
-   * called with the name chosen. Leave it out, and the field is a list of the
-   * files.
+   * Ask the page to choose an asset for an asset field: `pick` is called with
+   * the name chosen. Leave it out, and the field is a list of the assets.
    */
-  pickFile?(current: string, pick: (name: string) => void): void;
+  pickAsset?(assetKind: string, current: string, pick: (name: string) => void): void;
   /**
-   * A block's own button was pressed (the "hull" button on the faces of a
-   * solid): `id` says which
+   * A button of a block or of one of its slots was pressed: `id` says which,
+   * and `blockId` is the block that has it
    */
   pressButton?(blockId: string, id: string): void;
   /**

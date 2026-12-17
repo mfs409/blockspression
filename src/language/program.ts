@@ -1,14 +1,46 @@
-import { type BlockSet, POINT_HOLDERS, POINT_LIST_FLOW } from "./commands";
-import { BUILD, type Block, type Program, type Script } from "./types";
+import type { BlockSet } from "./commands";
+import { BUILD, type Block, LAUNCH, type Program, type Script, ScriptKind } from "./types";
 
 /**
  * Functions for working with programs.  These won't modify a program, but might
  * make a new one.
  */
 
-/** Make a program with nothing in it */
-export function createEmptyProgram(): Program {
-  return [{ id: "s1", name: BUILD, blocks: [] }];
+/**
+ * Make a program with nothing in it.
+ *
+ * @param launch Also give it an empty `launch` script, for a host that has one.
+ */
+export function createEmptyProgram(launch = false): Program {
+  return [{ id: "s1", name: BUILD, blocks: [] }, ...(launch ? [{ id: "s2", name: LAUNCH, blocks: [] }] : [])];
+}
+
+/**
+ * The program with a `launch` script in it if the block set's rules have one
+ * and the program has none: a file or a saved program from before there was
+ * one is still a program of the host.
+ *
+ * @param blockSet The block kinds.
+ * @param program The program (not changed).
+ */
+export function withLaunch(blockSet: BlockSet, program: Program): Program {
+  if (!blockSet.defs.rules.launch || program.some((s) => s.name === LAUNCH)) return program;
+  return [...program, { id: freshScriptId(program), name: LAUNCH, blocks: [] }];
+}
+
+/** The index in the program of the `launch` script, or -1 if there is none */
+export function findLaunchIndex(program: Program): number {
+  return program.findIndex((s) => s.name === LAUNCH);
+}
+
+/**
+ * What a script is: global (no name), `build`, `launch`, or a named script.
+ *
+ * @param script The script.
+ */
+export function scriptKind(script: Script): ScriptKind {
+  if (script.name === undefined) return ScriptKind.Global;
+  return script.name === BUILD ? ScriptKind.Build : script.name === LAUNCH ? ScriptKind.Launch : ScriptKind.Named;
 }
 
 /** The index in the program of the `build` script, or -1 if there is none */
@@ -26,9 +58,9 @@ export function findScript(program: Program, id: string): number | undefined {
   return index < 0 ? undefined : index;
 }
 
-/** Is this a program with nothing in it (just an empty `build`)? */
+/** Is this a program with nothing in it (just an empty `build`, and an empty `launch` if there is one)? */
 export function isBlank(program: Program): boolean {
-  return program.length === 1 && program[0].name === BUILD && program[0].blocks.length === 0;
+  return program.every((s) => (s.name === BUILD || s.name === LAUNCH) && s.blocks.length === 0) && program.some((s) => s.name === BUILD);
 }
 
 /** Does the program have any blocks at all, in any script? */
@@ -56,25 +88,27 @@ export interface BlockLocation {
   /** The script that holds the block (at any depth) */
   script: Script;
   /**
-   * The list it is in, with the blocks beside it: its parent's `inner`, or the
-   * script's `blocks`
+   * The list it is in, with the blocks beside it: the list in its parent's
+   * slot, or the script's `blocks`
    */
   siblings: Block[];
   /** Its place in `siblings` */
   index: number;
   /** The block that holds `siblings`, or null at the top of a script */
   parent: Block | null;
+  /** The slot of `parent` that `siblings` is, or null at the top of a script */
+  slotId: string | null;
 }
 
 /**
  * A place in one list of blocks where blocks can be put, one of two kinds:
- * - Inside another block that has a list of children, such as an extrude
+ * - In a slot of another block, such as the shape of an extrude
  * - In a script, given by its id
  *
  * Either way it goes before `index`: 0 is "first", and the length of the list
  * is "last".
  */
-export type ListPoint = { parentId: string; index: number } | { scriptId: string; index: number };
+export type ListPoint = { parentId: string; slotId: string; index: number } | { scriptId: string; index: number };
 
 /**
  * A place within a program where blocks can be put. There are three kinds:
@@ -90,12 +124,11 @@ export type InsertPoint = ListPoint | { newScript: true } | { end: true };
 /**
  * The blocks that a holder dropped at `point` would wrap: when exactly one
  * block is being put there, it is a holder with nothing inside it, and the list
- * has blocks from `point` on, every one of which the holder may hold, those
- * blocks, in order. Otherwise, none (the blocks are simply put there).
+ * has blocks from `point` on, all of which one of the holder's slots takes,
+ * those blocks, in order. Otherwise, none (the blocks are simply put there).
  *
- * A block that is an automatic part of its parent, or a piece, is never
- * wrapped (except a point in a list of points, which a repeat or if may wrap). A new script or the end of the program is never a place to wrap, and
- * neither is a global script (which holds only `set` blocks).
+ * A new script or the end of the program is never a place to wrap, and neither
+ * is a global script (which holds only a few kinds of block).
  *
  * @param blockSet The block kinds.
  * @param program The program the blocks are being put in (without them, if they
@@ -106,21 +139,32 @@ export type InsertPoint = ListPoint | { newScript: true } | { end: true };
 export function blocksToWrap(blockSet: BlockSet, program: Program, point: InsertPoint, blocks: Block[]): Block[] {
   if (blocks.length !== 1 || "newScript" in point || "end" in point) return [];
   const [holder] = blocks;
-  // a holder of points would take the blocks of a list of shapes, and make nothing of them
-  if (!blockSet.command(holder.kind)?.inner || holder.inner?.length || holder.kind in POINT_HOLDERS) return [];
+  if (!blockSet.isHolder(holder.kind) || childBlocks(holder).length) return [];
   const script = "scriptId" in point ? program.find((s) => s.id === point.scriptId) : undefined;
   if (script && isGlobalScript(script)) return [];
-  const list = "parentId" in point ? findBlock(program, point.parentId)?.block.inner : script?.blocks;
+  const list = "parentId" in point ? findBlock(program, point.parentId)?.block.slots?.[point.slotId] : script?.blocks;
   const following = list?.slice(point.index) ?? [];
-  // the points that a list is made of can be wrapped in a repeat or if too
-  const within = "parentId" in point ? (pointLists(program).get(point.parentId) ?? null) : null;
-  const inside = pointListOf(holder.kind, within);
-  const holdable = following.every((b) => {
-    const def = blockSet.command(b.kind);
-    const isPoint = within !== null && b.kind === POINT_HOLDERS[within];
-    return !def?.automatic && (!def?.piece || isPoint) && canHold(blockSet, [b], holder.kind, inside);
-  });
-  return holdable ? following : [];
+  const slot = following.length ? blockSet.slotThatTakes(holder.kind, following.map((b) => b.kind)) : undefined;
+  return slot && canHold(blockSet, following, holder.kind, slot.id) ? following : [];
+}
+
+/**
+ * The lists of blocks that a block holds, one for each of its slots, in the
+ * order of its slots.
+ *
+ * @param block The block.
+ */
+export function childLists(block: Block): Block[][] {
+  return Object.values(block.slots ?? {});
+}
+
+/**
+ * Every block directly inside a block, in any slot, in the order of its slots.
+ *
+ * @param block The block.
+ */
+export function childBlocks(block: Block): Block[] {
+  return childLists(block).flat();
 }
 
 /**
@@ -128,7 +172,7 @@ export function blocksToWrap(blockSet: BlockSet, program: Program, point: Insert
  * inside them
  */
 export function blocksWithin(blocks: Block[]): Block[] {
-  return blocks.flatMap((b) => [b, ...blocksWithin(b.inner ?? [])]);
+  return blocks.flatMap((b) => [b, ...blocksWithin(childBlocks(b))]);
 }
 
 /** Every block in the program, outer ones before the ones inside them */
@@ -143,14 +187,17 @@ export function allBlocks(program: Program): Block[] {
  * @param id The id to find.
  * @param siblings The list to look in.
  * @param parent The block that holds `siblings`, or null at the top of a script.
+ * @param slotId The slot of `parent` that `siblings` is, or null at the top of a script.
  * @param script The script that `siblings` is in, or is inside of.
  */
-function searchList(id: string, siblings: Block[], parent: Block | null, script: Script): BlockLocation | undefined {
+function searchList(id: string, siblings: Block[], parent: Block | null, slotId: string | null, script: Script): BlockLocation | undefined {
   for (let index = 0; index < siblings.length; index++) {
     const block = siblings[index];
-    if (block.id === id) return { block, script, siblings, index, parent };
-    const inner = searchList(id, block.inner ?? [], block, script);
-    if (inner) return inner;
+    if (block.id === id) return { block, script, siblings, index, parent, slotId };
+    for (const [slot, list] of Object.entries(block.slots ?? {})) {
+      const inner = searchList(id, list, block, slot, script);
+      if (inner) return inner;
+    }
   }
   return undefined;
 }
@@ -161,111 +208,56 @@ function searchList(id: string, siblings: Block[], parent: Block | null, script:
  */
 export function findBlock(program: Program, id: string): BlockLocation | undefined {
   for (const script of program) {
-    const found = searchList(id, script.blocks, null, script);
+    const found = searchList(id, script.blocks, null, null, script);
     if (found) return found;
   }
   return undefined;
 }
 
 /**
- * The kind of point holder (a polygon, a solid's vertices section, a sweep)
- * whose list of points the blocks inside a block of this kind belong to, or
- * null if they are not a list of points. A point holder's blocks are such a
- * list. So are the blocks inside a `repeat`, `if` or `else` that is itself in
- * such a list, which is how a `repeat` of shapes and a `repeat` of points can
- * both be a `repeat`.
- *
- * @param kind The kind of the block that holds the blocks.
- * @param within The point holder whose list the block is in, or null if it is
- *               not in a list of points.
- */
-export function pointListOf(kind: string, within: string | null): string | null {
-  if (kind in POINT_HOLDERS) return kind;
-  return within !== null && POINT_LIST_FLOW.includes(kind) ? within : null;
-}
-
-/**
- * Can a block of this kind be put in the list of blocks inside a block of kind
- * `parentKind`? In a list of points, only a point, a `repeat`, an `if` (with
- * its `else`) and a `set` can. A sweep's list also holds the flat shape it
- * carries, so it takes what it ordinarily does.
+ * Can a block of this kind be put in a slot of a block of kind `parentKind`?
  *
  * @param blockSet The block kinds.
  * @param parentKind The kind of the block that would hold it.
+ * @param slotId The slot of the parent.
  * @param kind The kind of the block to put there.
- * @param list The point holder whose list the blocks inside the parent are, or
- *             null if it is not a list of points.
  */
-export function accepts(blockSet: BlockSet, parentKind: string, kind: string, list: string | null = null): boolean {
-  if (!blockSet.command(kind)) return false;
-  if (list !== null) {
-    if (kind === POINT_HOLDERS[list] || kind === "repeat" || kind === "if" || kind === "set") return true;
-    if (kind === "else") return parentKind === "if";
-    if (list !== "sweep") return false;
-  }
-  return blockSet.command(parentKind)?.inner?.includes(kind) ?? false;
+export function accepts(blockSet: BlockSet, parentKind: string, slotId: string, kind: string): boolean {
+  return blockSet.accepts(parentKind, slotId, kind);
 }
 
 /**
- * Can these blocks, with everything inside them, be put in the list of blocks
- * inside a block of kind `parentKind`? Each block has to be one that the parent
- * takes (`accepts`), and so does everything inside it, in the place it would
- * then be: a `repeat` of points is fine in the list of a polygon and nowhere
- * else, and a `repeat` of shapes is fine anywhere but there. A holder with
- * nothing in it yet is fine in either, since where it goes decides what it
- * holds. This is the rule that a file has to satisfy when it is opened, so a
- * place that this approves can never make a file that cannot be opened.
+ * Can these blocks, with everything inside them, be put in this slot of a block
+ * of kind `parentKind`? Each block has to be one the slot takes, and so does
+ * everything inside it, in the slot it is in.
  *
  * @param blockSet The block kinds.
  * @param blocks The blocks to put there, with the blocks inside them.
  * @param parentKind The kind of the block that would hold them.
- * @param list The point holder whose list the blocks inside the parent are, or
- *             null if it is not a list of points.
+ * @param slotId The slot of the parent.
  */
-export function canHold(blockSet: BlockSet, blocks: Block[], parentKind: string, list: string | null): boolean {
-  return blocks.every((b) => accepts(blockSet, parentKind, b.kind, list) && canHold(blockSet, b.inner ?? [], b.kind, pointListOf(b.kind, list)));
+export function canHold(blockSet: BlockSet, blocks: Block[], parentKind: string, slotId: string): boolean {
+  return blocks.every((b) => accepts(blockSet, parentKind, slotId, b.kind) && Object.entries(b.slots ?? {}).every(([slot, inside]) => canHold(blockSet, inside, b.kind, slot)));
 }
 
 /**
  * Can these blocks, with everything inside them, be put directly in this
  * script's list of blocks? Each has to be one that the script takes
- * (`acceptsInScript`), and everything inside it has to belong where it is
- * (a `repeat` of points has no place in a script, for example).
+ * (`acceptsInScript`), and everything inside it has to belong where it is.
  *
  * @param blockSet The block kinds.
  * @param blocks The blocks to put there, with the blocks inside them.
  * @param script The script.
  */
 export function canHoldInScript(blockSet: BlockSet, blocks: Block[], script: Script): boolean {
-  return blocks.every((b) => acceptsInScript(blockSet, script, b.kind) && canHold(blockSet, b.inner ?? [], b.kind, pointListOf(b.kind, null)));
-}
-
-/**
- * For every block that holds blocks (by id), the point holder whose list of
- * points the blocks inside it are, or null. A block that
- * holds none, or that is not a holder, has an entry that says null.
- *
- * @param program The program.
- */
-export function pointLists(program: Program): Map<string, string | null> {
-  const lists = new Map<string, string | null>();
-  /** Note the list of every block here, and inside them; `within` is the list these blocks are in. */
-  const visit = (blocks: Block[], within: string | null) => {
-    for (const b of blocks) {
-      const own = pointListOf(b.kind, within);
-      lists.set(b.id, own);
-      visit(b.inner ?? [], own);
-    }
-  };
-  for (const script of program) visit(script.blocks, null);
-  return lists;
+  return blocks.every((b) => acceptsInScript(blockSet, script, b.kind) && Object.entries(b.slots ?? {}).every(([slot, inside]) => canHold(blockSet, inside, b.kind, slot)));
 }
 
 /**
  * Can a block of this kind be a direct member of this script's own list of
  * blocks (as opposed to being inside a holder in it: that is
- * `accepts(parentKind, kind)`)? A named script (`build` too) takes any block
- * that does not belong inside another; a global script takes only `set`.
+ * `accepts(parentKind, slotId, kind)`)? A named script (`build` too) takes what
+ * the rules give it, and a global script what the rules give global scripts.
  *
  * @param blockSet The block kinds.
  * @param script The script.  Only its name matters: it says which kind of
@@ -273,9 +265,7 @@ export function pointLists(program: Program): Map<string, string | null> {
  * @param kind The kind of block.
  */
 export function acceptsInScript(blockSet: BlockSet, script: Script, kind: string): boolean {
-  const def = blockSet.command(kind);
-  if (!def) return false;
-  return script.name === undefined ? kind === "set" : !def.piece;
+  return blockSet.acceptsInScript(scriptKind(script), kind);
 }
 
 /** A script with a name, for asking what a named script takes */
@@ -292,12 +282,18 @@ export function canStartNamedScript(blockSet: BlockSet, blocks: Block[]): boolea
   return blocks.length > 0 && canHoldInScript(blockSet, blocks, NAMED_PROBE);
 }
 
+/** A script with no name, for asking what a global script takes */
+const GLOBAL_PROBE: Script = { id: "", blocks: [] };
+
 /**
- * Can these blocks start a new global script? Only if there are some, and
- * every one is a `set`.
+ * Can these blocks start a new global script? Only if there are some, and a
+ * global script takes every one.
+ *
+ * @param blockSet The block kinds.
+ * @param blocks The blocks, with the blocks inside them.
  */
-export function canStartScript(blocks: Block[]): boolean {
-  return blocks.length > 0 && blocks.every((b) => b.kind === "set");
+export function canStartScript(blockSet: BlockSet, blocks: Block[]): boolean {
+  return blocks.length > 0 && canHoldInScript(blockSet, blocks, GLOBAL_PROBE);
 }
 
 /**

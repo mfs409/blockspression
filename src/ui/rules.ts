@@ -1,4 +1,5 @@
-import type { Block, Param, Point, Program } from "../language/types";
+import type { FieldDef } from "../language/definitions";
+import type { Block, Point, Program } from "../language/types";
 import type { BlockSet } from "../language/commands";
 import { type DropPoint, type ProgramLayout, acceptingPoints, nearestPoint } from "./layout";
 import { type ModeSpec, canDropFree } from "../language/modes";
@@ -20,7 +21,7 @@ import { type ModeSpec, canDropFree } from "../language/modes";
  *                    is one.
  * @param current The program now.
  */
-export function isStale(startedFrom: Program | undefined, current: Program): boolean {
+export function isStale<P extends object>(startedFrom: P | undefined, current: P): boolean {
   return startedFrom !== undefined && startedFrom !== current;
 }
 
@@ -28,11 +29,32 @@ export function isStale(startedFrom: Program | undefined, current: Program): boo
 export interface DropPlan {
   /** The drop point they would snap to, if one is near enough and takes them */
   snap?: DropPoint;
+  /** The form of the blocks that fits where they would land, when they have several (a palette entry's variants) */
+  blocks?: Block[];
   /**
    * Would they start a new script of their own, at the end of the program's
    * scripts? They would when there is nothing to snap to and the mode lets them.
    */
   newScript?: boolean;
+}
+
+/**
+ * The forms that blocks taken out of a program may take when they are put back:
+ * as they are, and, when there is one block of a kind that a palette entry
+ * makes in several forms (a `repeat` among shapes and a `repeat` among points),
+ * the block as each of the other forms that has the same slots. Where the block
+ * is put decides which fits, and what is inside it has to fit as well.
+ *
+ * @param blockSet The block kinds.
+ * @param blocks The blocks that were taken out.
+ */
+export function formsOf(blockSet: BlockSet, blocks: Block[]): Block[][] {
+  if (blocks.length !== 1) return [blocks];
+  const [block] = blocks;
+  const entry = blockSet.entryOf(block.kind);
+  const own = blockSet.slotsOf(block.kind).map((s) => s.id).join();
+  const others = (entry?.variants ?? []).filter((v) => v !== block.kind && blockSet.slotsOf(v).map((s) => s.id).join() === own);
+  return [blocks, ...others.map((kind) => [{ ...block, kind }])];
 }
 
 /**
@@ -52,16 +74,35 @@ export interface DropPlan {
  * @param snapDistance How near a drop point has to be to count.
  */
 export function dropPlan(blockSet: BlockSet, layout: ProgramLayout, program: Program, blocks: Block[], corner: Point, pointerInWorkspace: boolean, mode: ModeSpec | undefined, snapDistance: number): DropPlan {
+  return dropPlanAmong(blockSet, layout, program, [blocks], corner, pointerInWorkspace, mode, snapDistance);
+}
+
+/**
+ * Like `dropPlan`, for blocks that may take one of several forms (a palette
+ * entry that makes a different block type in a different place): the first
+ * form that has a drop point near enough, and takes it, is the one that lands.
+ * Failing that, the first form that may start a script.
+ *
+ * @param blockSet The block kinds.
+ * @param layout The layout of the program the blocks are being dragged over.
+ * @param program That program (the one without the carried blocks).
+ * @param forms The blocks being carried, in each form they may take, in order.
+ * @param corner Where the top left of the blocks is, in the workspace.
+ * @param pointerInWorkspace Is the pointer over the part of the screen that
+ *                           shows the program?
+ * @param mode The mode in use, if any.
+ * @param snapDistance How near a drop point has to be to count.
+ */
+export function dropPlanAmong(blockSet: BlockSet, layout: ProgramLayout, program: Program, forms: Block[][], corner: Point, pointerInWorkspace: boolean, mode: ModeSpec | undefined, snapDistance: number): DropPlan {
   if (!pointerInWorkspace) return {};
-  const snap = nearestPoint(
-    acceptingPoints(blockSet, layout, program, blocks),
-    corner.x,
-    corner.y,
-    snapDistance,
-  );
-  if (snap) return { snap };
-  if (!canDropFree(blockSet, mode, blocks)) return {};
-  return { newScript: true };
+  // which form lands is only said when there is a choice of forms
+  const chosen = (blocks: Block[]) => (forms.length > 1 ? { blocks } : {});
+  for (const blocks of forms) {
+    const snap = nearestPoint(acceptingPoints(blockSet, layout, program, blocks), corner.x, corner.y, snapDistance);
+    if (snap) return { snap, ...chosen(blocks) };
+  }
+  const free = forms.find((blocks) => canDropFree(blockSet, mode, blocks));
+  return free ? { newScript: true, ...chosen(free) } : {};
 }
 
 /**
@@ -155,13 +196,13 @@ export function scrollNeedsDrawing(what: ScrollDependents): boolean {
 
 /**
  * Is a field typed into, with a caret (text, a formula, a font with its
- * suggestions), and not chosen from a list (a choice, a file)?
+ * suggestions), and not chosen from a list (a choice, an asset, a pick of names)?
  *
  * @param param The field.
  */
-export function isTypedInto(param: Param): boolean {
+export function isTypedInto(param: FieldDef): boolean {
   const { type } = param;
-  return type.kind !== "choice" && type.kind !== "file";
+  return type.kind !== "choice" && type.kind !== "asset" && type.kind !== "ref";
 }
 
 /**

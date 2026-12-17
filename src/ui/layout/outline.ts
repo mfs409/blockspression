@@ -43,33 +43,32 @@ export function roundedPolygon(points: Point[], radius: number, steps = 5): Poin
 
 /**
  * The outline of a block that holds others, as one polygon: the header, the bar
- * down the left side, and the bar underneath, with the gap between them (where
- * the inside blocks sit) cut out. Undefined for a block with no inside. Drawing
- * this as one shape, not three boxes, is what makes a C-shaped block read as
- * one piece.
+ * down the left side, the strip that labels each slot, and the bar underneath,
+ * with the gaps between them (where the inside blocks sit) cut out. Undefined
+ * for a block with no inside. Drawing this as one shape, not several boxes, is
+ * what makes a C-shaped block read as one piece.
  *
  * @param layout Where the parts of the block are.
  * @param radius How much to round the corners.
  */
 export function blockOutline(layout: BlockLayout, radius = 0.1): Point[] | undefined {
-  const { spine, footer, rows } = layout;
-  if (!spine || !footer || !rows.length) return undefined;
+  const { slots, footer, rows } = layout;
+  if (!slots.length || !footer || !rows.length) return undefined;
   const left = rows[0].x;
   const top = rows[0].y;
-  const headerRight = left + rows[0].w;
   const headerBottom = rows[rows.length - 1].y + rows[rows.length - 1].h;
-  const spineRight = spine.x + spine.w;
   const right = footer.x + footer.w;
   const bottom = footer.y + footer.h;
-  const corners: Point[] = [
-    { x: left, y: top },
-    { x: headerRight, y: top },
-    { x: headerRight, y: headerBottom },
-    { x: spineRight, y: headerBottom },
-    { x: spineRight, y: footer.y },
-    { x: right, y: footer.y },
-    { x: right, y: bottom },
-    { x: left, y: bottom },
-  ];
+  // the right edge, going down: the header, then for each slot its strip (as
+  // wide as the block) and the gap beside its blocks, then the bar underneath
+  const edge = [{ x: left + rows[0].w, from: top, to: headerBottom }];
+  for (const s of slots) {
+    if (s.header) edge.push({ x: right, from: s.header.y, to: s.header.y + s.header.h });
+    edge.push({ x: s.spine.x + s.spine.w, from: s.spine.y, to: s.spine.y + s.spine.h });
+  }
+  edge.push({ x: right, from: footer.y, to: bottom });
+  const corners: Point[] = [{ x: left, y: top }];
+  for (const e of edge) corners.push({ x: e.x, y: e.from }, { x: e.x, y: e.to });
+  corners.push({ x: left, y: bottom });
   return roundedPolygon(corners, radius);
 }

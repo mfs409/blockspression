@@ -2,7 +2,7 @@
 /**
  * The types that define a block program: `Block`, `Script` (a column of blocks:
  * `build`, a named script, or a group of globals), `Program` (a list of scripts),
- * `Param` and the other types the rest of the language is written in.
+ * and the other types the rest of the language is written in.
  */
 
 /** A place in the workspace, in meters from its top left */
@@ -14,14 +14,14 @@ export interface Point {
 }
 
 /**
- * A block of a program holds a command and the values in its fields. A block may
- * hold more blocks (e.g., "extrude").
+ * A block of a program holds a kind and the values in its fields. A block may
+ * hold more blocks, in its slots (an extrude holds the flat shape it extrudes).
  */
 export interface Block {
   /** Unique within the program; it is how a block is pointed at */
   id: string;
 
-  /** Which command this is */
+  /** Which block type this is */
   kind: string;
 
   /**
@@ -32,11 +32,15 @@ export interface Block {
   args: Record<string, string | boolean>;
 
   /**
-   * The blocks held inside this one, in order, for a block that holds others.
-   * Absent for a block that holds nothing, and for one that holds others but
-   * has none yet.
+   * The blocks held in each of this block's slots, in order, by slot id. A block
+   * whose type has slots always has all of them here (a slot with nothing in it
+   * holds an empty list), and in the order the type gives them. A block whose
+   * type has no slots has no `slots`.
    */
-  inner?: Block[];
+  slots?: Record<string, Block[]>;
+
+  /** The older layout kept the blocks inside a block here, as one list: a block never has it now, and this keeps the two layouts from being mixed up */
+  inner?: never;
 
   /**
    * The eye on the block: it is built (its problems show) but contributes
@@ -57,6 +61,25 @@ export interface Block {
 
 /** The name of the script that every program has, and that runs by itself */
 export const BUILD = "build";
+
+/**
+ * The name of the script that holds what is fixed once for the whole run
+ * (the settings a game starts with), for a host whose rules have one. It is
+ * not run as a function: a change to it starts the runner over from scratch.
+ */
+export const LAUNCH = "launch";
+
+/** What a script is, which decides what it may hold and what may be done to it */
+export enum ScriptKind {
+  /** A script with no name, which only gives values to variables */
+  Global = "global",
+  /** The script named `build`, which runs by itself */
+  Build = "build",
+  /** The script named `launch`, which holds what is fixed for the whole run */
+  Launch = "launch",
+  /** A script with a name of its own, which `use` blocks run */
+  Named = "named",
+}
 
 /**
  * A column of blocks that connect one to the next, and run one after another,
@@ -122,68 +145,6 @@ export interface Script {
  * A program with nothing in it is a single, empty `build` script.
  */
 export type Program = Script[];
-
-/** The group a command belongs to, which is also a tab of the palette */
-export enum Category {
-  /** Control blocks: variables, repeats, conditions and scripts */
-  Code = "code",
-  /** Solid shapes */
-  Shapes = "shapes",
-  /** Flat shapes and what they are made of */
-  Sketch = "sketch",
-  /** Blocks that move and turn shapes */
-  Place = "place",
-  /** Blocks that join, cut and finish shapes */
-  Combine = "combine",
-}
-
-/** What kind of thing a block's field holds */
-export type ParamType =
-  /** A number, or arithmetic using variables */
-  | { kind: "expr" }
-  /** The name of a variable */
-  | { kind: "var" }
-  /**
-   * An optional label for a block, for people to read: empty unless someone
-   * adds one, not unique, and nothing refers to it
-   */
-  | { kind: "caption" }
-  /**
-   * Free text, such as the vertex numbers of a face: 1 2 3 4. `suggestions` are
-   * offered while typing; anything else may still be typed.
-   */
-  | { kind: "text"; suggestions?: readonly string[] }
-  /** The name of an STL file that the project has loaded */
-  | { kind: "file" }
-  /** One of a fixed list: `value` is what is kept, `label` what is shown */
-  | { kind: "choice"; options: readonly { value: string; label: string }[] }
-  /** A tick that is on or off */
-  | { kind: "flag" };
-
-/** One field of a command: what it holds, how it is shown, and its default */
-export interface Param {
-  /** The key of the field in a block's `args`, and its name in block text */
-  id: string;
-  /**
-   * In block text the value may come without the name, straight after the
-   * kind: `face 1 2 3 4`
-   */
-  positional?: boolean;
-  /**
-   * The program shown to the model leaves this field out while it has its
-   * default (a neutral value, like no twist)
-   */
-  quiet?: boolean;
-  /** Shown before the field */
-  label: string;
-  /** What kind of thing the field holds, which decides how it is edited */
-  type: ParamType;
-  /**
-   * What a new block starts with, and what a block that has no value for the
-   * field uses: text for most kinds of field, a boolean for a flag
-   */
-  default: string | boolean;
-}
 
 /** Why the program stopped, and where */
 export interface Problem {

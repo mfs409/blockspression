@@ -1,5 +1,5 @@
-import type { CommandDef } from "../../language/commands";
-import type { Block, Param } from "../../language/types";
+import type { BlockTypeDef, FieldDef } from "../../language/definitions";
+import type { Block } from "../../language/types";
 import { showsEye, showsPower } from "../../language/modes";
 import { type LayoutOptions, type Measure, type Metrics, type Part, PartKind } from "./types";
 
@@ -18,9 +18,11 @@ export interface Token {
   /** How wide the part is */
   w: number;
   /** The field it shows, if it shows one. */
-  param?: Param;
+  param?: FieldDef;
   /** The block's caption field, which sits on the row above, if it has one. */
-  captionParam?: Param;
+  captionParam?: FieldDef;
+  /** For a button: what the host is asked to do when it is pressed. */
+  buttonId?: string;
 }
 
 /**
@@ -43,7 +45,7 @@ export const PART_HEIGHT: Record<PartKind, number> = {
 };
 
 /** What the program's current values look like in a field */
-function fieldText(block: Block, p: Param): string {
+function fieldText(block: Block, p: FieldDef): string {
   const v = block.args[p.id] ?? p.default;
   return typeof v === "string" ? v : "";
 }
@@ -80,7 +82,7 @@ export interface HeaderContent {
   /** Is the block folded, so that its header is only the fold button? */
   folded: boolean;
   /** The block's caption field, when its kind has one on show */
-  captionParam?: Param;
+  captionParam?: FieldDef;
   /** The caption's text without surrounding spaces; empty when there is none to show */
   captionText: string;
 }
@@ -92,15 +94,16 @@ export interface HeaderContent {
  * then the chips and switches the block has.
  *
  * @param block The block.
- * @param def The command the block is an instance of.
+ * @param def The block type the block is an instance of.
  * @param opts The layout options: how text is measured and which mode is in use.
  * @param m The sizes to lay out with.
  * @param width How wide the block may be.
  * @param isBase Is it the base of its parent (labeled "base:")?
  * @param ordinal For a numbered block (a vertex), its place among the blocks of
  *                its kind in its list, counting from 1; otherwise 0.
+ * @param numberPrefix What the number starts with, for a numbered block.
  */
-export function headerGroups(block: Block, def: CommandDef, opts: LayoutOptions, m: Metrics, width: number, isBase: boolean, ordinal: number): HeaderContent {
+export function headerGroups(block: Block, def: BlockTypeDef, opts: LayoutOptions, m: Metrics, width: number, isBase: boolean, ordinal: number, numberPrefix?: string): HeaderContent {
   const groups: Token[][] = [[{ kind: PartKind.Word, text: def.word, w: opts.measure(def.word) }]];
   // the base of a subtract, align or place against says so, so it is clear
   // which shape is which
@@ -111,14 +114,14 @@ export function headerGroups(block: Block, def: CommandDef, opts: LayoutOptions,
   groups.unshift([{ kind: PartKind.Fold, text: folded ? "+" : "−", w: m.foldW }]);
   // a numbered block (a vertex) shows its number after the button, since
   // faces refer to it by number
-  if (def.numbered !== undefined && ordinal) {
-    const label = `${def.numbered}${ordinal}`;
+  if (numberPrefix !== undefined && ordinal) {
+    const label = `${numberPrefix}${ordinal}`;
     groups[0].push({ kind: PartKind.Number, text: label, w: Math.max(m.foldW, opts.measure(label) + m.chipPad) });
   }
   if (folded) groups.splice(1); // only the button
   // a block may carry a caption: a line above it, only when there is one, so
   // that an empty caption takes no room at all.
-  const shown = folded ? [] : def.params;
+  const shown = folded ? [] : def.fields;
   const captionParam = shown.find((p) => p.type.kind === "caption");
   // spaces alone are no caption
   const captionText = captionParam ? String(block.args[captionParam.id] ?? captionParam.default).trim() : "";
@@ -138,12 +141,12 @@ export function headerGroups(block: Block, def: CommandDef, opts: LayoutOptions,
     groups.push(group);
   }
   if (captionParam) groups.flat().find((t) => t.kind === PartKind.Word)!.captionParam = captionParam;
-  // a block with a button (the faces of a solid: "hull") shows it while it
-  // applies
-  if (!folded && def.button?.when(block)) groups.push([{ kind: PartKind.Button, text: def.button.label, w: opts.measure(def.button.label) + 2 * m.chipPad }]);
-  // a block that reports on what is inside it (measure) ends with a "?" that
-  // shows what it found
-  if (def.observer && !folded) groups.push([{ kind: PartKind.Info, text: "?", w: m.foldW }]);
+  // a block with a button shows it while it applies
+  const button = def.editor?.button;
+  if (!folded && button?.when(block)) groups.push([{ kind: PartKind.Button, text: button.label, w: opts.measure(button.label) + 2 * m.chipPad, buttonId: button.id }]);
+  // a block that reports on what the runner found out about it (a measure)
+  // ends with a "?" that shows it
+  if (def.editor?.reports && !folded) groups.push([{ kind: PartKind.Info, text: "?", w: m.foldW }]);
   // a switch to turn off a block that changes what is inside it, and an eye
   // to hide the block (or show it again)
   if (!folded && showsPower(def, opts.mode, block)) groups.push([{ kind: PartKind.Power, text: block.disabled === true ? "off" : "on", w: m.foldW }]);
@@ -188,7 +191,7 @@ export function flowGroups(groups: Token[][], x: number, y: number, width: numbe
     }
     for (const t of group) {
       const h = m.rowH * PART_HEIGHT[t.kind];
-      parts.push({ kind: t.kind, rect: { x: cx, y: y + row * m.rowH + (m.rowH - h) / 2, w: t.w, h }, text: t.text, param: t.param, captionParam: t.captionParam });
+      parts.push({ kind: t.kind, rect: { x: cx, y: y + row * m.rowH + (m.rowH - h) / 2, w: t.w, h }, text: t.text, param: t.param, captionParam: t.captionParam, buttonId: t.buttonId });
       cx += t.w + m.gap;
       usedMax = Math.max(usedMax, cx - m.gap + m.padX - x);
     }

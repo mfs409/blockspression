@@ -1,6 +1,6 @@
 import type { ListPoint } from "../../language/program";
-import type { CommandDef } from "../../language/commands";
-import type { Block, Param } from "../../language/types";
+import type { BlockTypeDef, FieldDef } from "../../language/definitions";
+import type { Block } from "../../language/types";
 import type { ModeSpec } from "../../language/modes";
 
 /**
@@ -43,6 +43,8 @@ export interface Metrics {
   footH: number;
   /** Height of the gap that shows a C-shaped block with nothing inside yet */
   emptyH: number;
+  /** Height of the strip that labels a slot of a block that has several */
+  slotH: number;
   /** A wrapped header's later rows start this far in from the left */
   wrapIndent: number;
   /** Height of the caption line above a block that has one */
@@ -69,6 +71,7 @@ export const DEFAULT_METRICS: Metrics = {
   indent: 0.32,
   footH: 0.2,
   emptyH: 0.3,
+  slotH: 0.3,
   wrapIndent: 0.25,
   captionH: 0.34,
   foldW: 0.36,
@@ -135,30 +138,46 @@ export interface Part {
    */
   text: string;
   /** The field this part shows and edits: for a field, a flag or a caption */
-  param?: Param;
+  param?: FieldDef;
   /**
    * For the word of a block that has a caption: the caption's field, which
    * tapping the word edits too (the word has no field of its own)
    */
-  captionParam?: Param;
+  captionParam?: FieldDef;
+  /** For a button: what the host is asked to do when it is pressed */
+  buttonId?: string;
+}
+
+/** Where one slot of a block goes: the strip that labels it, and the gap its blocks sit in */
+export interface SlotLayout {
+  /** The id of the slot */
+  slotId: string;
+  /** The strip that labels the slot, when it has a label (a block with several slots labels each) */
+  header?: Rect;
+  /** The label and the button on the strip, in drawing order */
+  parts: Part[];
+  /** The bar down the left side of the slot's blocks */
+  spine: Rect;
+  /** The gap that stands for "nothing in the slot yet" */
+  empty?: Rect;
 }
 
 /** Where one block goes, and the parts of its header */
 export interface BlockLayout {
   /** The block this is the layout of */
   block: Block;
-  /** The command the block is an instance of */
-  def: CommandDef;
+  /** The block type the block is an instance of */
+  def: BlockTypeDef;
+  /** The name of the theme token that colors the block: its category's */
+  token: string;
   /** The header: one rectangle per row (a long header wraps onto more rows) */
   rows: Rect[];
   /** The words, fields and buttons of the header, in drawing order */
   parts: Part[];
   /** Everything the block takes up, including what is inside it */
   bounds: Rect;
-  /** C-shaped blocks: the gap that stands for "nothing inside yet" */
-  empty?: Rect;
-  /** C-shaped blocks: the bar down the left side */
-  spine?: Rect;
+  /** Blocks that hold others: where each slot goes, in order */
+  slots: SlotLayout[];
   /** C-shaped blocks: the bar underneath */
   footer?: Rect;
 }
@@ -179,6 +198,8 @@ export type DropPoint = ListPoint & {
 export enum ScriptRole {
   /** The script named `build`, which makes the shapes by itself. */
   Build = "build",
+  /** The script named `launch`, which holds what is fixed for the whole run. */
+  Launch = "launch",
   /** A script with a name of its own, which `use` blocks run. */
   Named = "named",
   /** A script with no name, which only gives values to variables. */

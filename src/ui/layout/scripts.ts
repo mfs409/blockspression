@@ -1,4 +1,4 @@
-import { BUILD, type Script } from "../../language/types";
+import { BUILD, LAUNCH, type Script } from "../../language/types";
 import { type LayoutOptions, type Metrics, type Rect, ScriptHeaderKind, type ScriptLayout, ScriptRole } from "./types";
 import { allowsScripts } from "../../language/modes";
 
@@ -22,7 +22,7 @@ export const HEADER_GAP = 0.03;
  * @param folded Is the script folded?
  */
 function headerLabel(script: Script, several: boolean, folded: boolean): { label: string; count: string } {
-  const named = several ? (script.name === undefined ? "global" : script.name === BUILD || !script.inputs ? script.name : `${script.name}(${script.inputs})`) : "";
+  const named = several ? (script.name === undefined ? "global" : script.name === BUILD || script.name === LAUNCH || !script.inputs ? script.name : `${script.name}(${script.inputs})`) : "";
   const n = script.blocks.length;
   const count = n > 1 || (folded && n > 0) ? `${n} ${n === 1 ? "block" : "blocks"}` : "";
   return { label: [named, count].filter(Boolean).join(" · "), count };
@@ -61,12 +61,12 @@ export function layoutScriptHeader(script: Script, several: boolean, folded: boo
   // every header has the button, so that the names line up; it works when there is something to fold
   const button = true;
   // a named script (not build) has its name and inputs as chips, and a button to remove it, where scripts are a thing the mode has
-  const editable = several && allowsScripts(opts.mode) && script.name !== undefined && script.name !== BUILD;
+  const editable = several && allowsScripts(opts.mode) && script.name !== undefined && script.name !== BUILD && script.name !== LAUNCH;
   const top = y - m.scriptHeaderH - HEADER_GAP;
   const chipH = m.scriptHeaderH - 0.04;
   const chipY = top + 0.02;
   const left = button ? m.foldW + m.gap : 0;
-  const role = script.name === undefined ? ScriptRole.Global : script.name === BUILD ? ScriptRole.Build : ScriptRole.Named;
+  const role = script.name === undefined ? ScriptRole.Global : script.name === BUILD ? ScriptRole.Build : script.name === LAUNCH ? ScriptRole.Launch : ScriptRole.Named;
   /** The frame around the header and everything the header's script shows. */
   const frameAround = (header: Rect): Rect => ({ x: x - m.framePad, y: header.y - m.framePad, w: Math.max(reach.right, header.x + header.w) - x + 2 * m.framePad, h: reach.bottom - header.y + 2 * m.framePad });
   /** The band along the top of a frame, as wide as the frame and as tall as the header with a little under it. */

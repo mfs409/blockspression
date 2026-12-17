@@ -1,8 +1,8 @@
 import { RESERVED } from "./expr";
 import { type BlockSet, canDisable, canHide } from "./commands";
 import { VARIABLE_NAME, inputNames } from "./names";
-import { accepts, acceptsInScript, allBlocks, pointListOf } from "./program";
-import { BUILD, type Block, type Program, type Script } from "./types";
+import { acceptsInScript, allBlocks, withLaunch } from "./program";
+import { BUILD, type Block, LAUNCH, type Program, type Script, ScriptKind } from "./types";
 
 /**
  * Saving and loading programs:
@@ -12,7 +12,7 @@ import { BUILD, type Block, type Program, type Script } from "./types";
  */
 
 /** The program file format version */
-const VERSION = 1;
+const VERSION = 2;
 /** The most blocks a program may have, counting those inside others */
 
 const MAX_BLOCKS = 5000;
@@ -35,16 +35,14 @@ const MAX_TEXT = 200;
  *
  * @param blockSet The block kinds.
  * @param block What was read from the file.  Untrusted type.
- * @param parent The kind of the block that holds this one: null for a block at
- *               the top of a script, which has no parent.
- * @param list The point holder whose list of points this block is in (a
- *             polygon, a solid's vertices section, a sweep), or null if the
- *             blocks around it are not a list of points.
+ * @param place Where the block is, as the kind of the block that holds it and
+ *              the slot it is in: null for a block at the top of a script,
+ *              which has no parent.
  * @param depth How many blocks this one is inside.
  * @param seen The ids found so far, to refuse an id used twice (and to count
  *             the blocks).
  */
-function check(blockSet: BlockSet, block: unknown, parent: string | null, list: string | null, depth: number, seen: Set<string>): asserts block is Block {
+function check(blockSet: BlockSet, block: unknown, place: { parent: string; slot: string } | null, depth: number, seen: Set<string>): asserts block is Block {
   if (typeof block !== "object" || block === null || Array.isArray(block)) throw new Error("a block must be an object");
   const b = block as Record<string, unknown>;
   if (typeof b.id !== "string" || !b.id) throw new Error("a block has no id");
@@ -54,14 +52,14 @@ function check(blockSet: BlockSet, block: unknown, parent: string | null, list: 
   if (seen.size > MAX_BLOCKS) throw new Error(`the program has more than ${MAX_BLOCKS} blocks`);
   if (depth > MAX_DEPTH) throw new Error(`${at}: blocks are nested too deeply`);
   if (typeof b.kind !== "string") throw new Error(`${at}: no kind`);
-  const def = blockSet.command(b.kind);
+  const def = blockSet.type(b.kind);
   if (!def) throw new Error(`${at}: unknown kind "${b.kind}"`);
-  if (parent !== null && !accepts(blockSet, parent, b.kind, list)) throw new Error(`${at}: a ${def.word} block cannot go inside a ${parent} block`);
+  if (place !== null && !blockSet.accepts(place.parent, place.slot, b.kind)) throw new Error(`${at}: a ${def.word} block cannot go in the ${place.slot} of a ${place.parent} block`);
 
   const args = b.args;
   if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error(`${at}: args must be an object`);
   for (const [key, value] of Object.entries(args)) {
-    const param = def.params.find((p) => p.id === key);
+    const param = def.fields.find((p) => p.id === key);
     if (!param) throw new Error(`${at}: a ${def.word} block has no field "${key}"`);
     if (param.type.kind === "flag") {
       if (typeof value !== "boolean") throw new Error(`${at}: "${key}" must be true or false`);
@@ -83,11 +81,21 @@ function check(blockSet: BlockSet, block: unknown, parent: string | null, list: 
     if (typeof b.disabled !== "boolean") throw new Error(`${at}: disabled must be true or false`);
     if (!canDisable(def)) throw new Error(`${at}: a ${def.word} block does not change what is inside it, so it cannot be disabled`);
   }
-  if (b.inner !== undefined) {
-    if (!def.inner) throw new Error(`${at}: a ${def.word} block cannot hold other blocks`);
-    if (!Array.isArray(b.inner)) throw new Error(`${at}: inner must be a list`);
-    for (const child of b.inner) check(blockSet, child, b.kind, pointListOf(b.kind, list), depth + 1, seen);
+  const slots = def.slots ?? [];
+  if (b.slots !== undefined) {
+    if (typeof b.slots !== "object" || b.slots === null || Array.isArray(b.slots)) throw new Error(`${at}: slots must be an object`);
+    for (const id of Object.keys(b.slots)) if (!slots.some((s) => s.id === id)) throw new Error(`${at}: a ${def.word} block has no slot "${id}"`);
   }
+  // a slot that is not there is an empty one, so that every block has all of its slots
+  const given = (b.slots ?? {}) as Record<string, unknown>;
+  const complete: Record<string, unknown> = {};
+  for (const slot of slots) {
+    const list = given[slot.id] ?? [];
+    if (!Array.isArray(list)) throw new Error(`${at}: the ${slot.id} of a ${def.word} block must be a list`);
+    for (const child of list) check(blockSet, child, { parent: b.kind, slot: slot.id }, depth + 1, seen);
+    complete[slot.id] = list;
+  }
+  if (slots.length) b.slots = complete;
 }
 
 /**
@@ -97,8 +105,8 @@ function check(blockSet: BlockSet, block: unknown, parent: string | null, list: 
  * - Each script has an id (a short piece of text), used by no other script
  * - Each script's fold, if it has one, is true or false (a place that an older
  *   version saved is not looked at, and is dropped when a file is read)
- * - A script with no name (a global script) has one or more blocks, all `set`,
- *   and no inputs
+ * - A script with no name (a global script) has one or more blocks, all of
+ *   kinds that a global script takes, and no inputs
  * - A named script has a name made like a variable name, used by no other
  *   script, and inputs that are names (and none for `build`)
  * - There is exactly one `build`
@@ -126,7 +134,7 @@ export function validateProgram(blockSet: BlockSet, program: unknown): asserts p
       names.add(name);
     }
     if (inputs !== undefined) {
-      if (name === undefined || name === BUILD) throw new Error(`${at}: ${name === BUILD ? "build" : "a global script"} has no inputs`);
+      if (name === undefined || name === BUILD || name === LAUNCH) throw new Error(`${at}: ${name === undefined ? "a global script" : name} has no inputs`);
       if (typeof inputs !== "string" || inputs.length > MAX_TEXT) throw new Error(`${at}: inputs must be text, like "w, h"`);
       try {
         inputNames(inputs);
@@ -136,14 +144,15 @@ export function validateProgram(blockSet: BlockSet, program: unknown): asserts p
     }
     if (!Array.isArray(blocks) || (name === undefined && !blocks.length)) throw new Error(`${at}: blocks must be a list${name === undefined ? " with at least one block" : ""}`);
     if (collapsed !== undefined && typeof collapsed !== "boolean") throw new Error(`${at}: collapsed must be true or false`);
-    for (const block of blocks) check(blockSet, block, null, null, 0, seen);
+    for (const block of blocks) check(blockSet, block, null, 0, seen);
     // every block is valid now, so each kind is known: say where it may not be
+    if (name === LAUNCH && !blockSet.defs.rules.launch) throw new Error(`${at}: "${LAUNCH}" is not a name a script may have`);
     const valid = { id, name, blocks } as Script;
     for (const block of valid.blocks) {
       if (acceptsInScript(blockSet, valid, block.kind)) continue;
-      const def = blockSet.command(block.kind)!;
-      const global = valid.name === undefined && !def.piece;
-      throw new Error(global ? `block "${block.id}": a ${def.word} block cannot be in a global script (only set blocks can)` : `block "${block.id}": a ${def.word} block belongs inside another block`);
+      const def = blockSet.type(block.kind)!;
+      const global = valid.name === undefined && blockSet.acceptsInScript(ScriptKind.Named, block.kind);
+      throw new Error(global ? `block "${block.id}": a ${def.word} block cannot be in a global script` : `block "${block.id}": a ${def.word} block belongs inside another block`);
     }
   });
   if (!names.has(BUILD)) throw new Error(`a program needs a script called "${BUILD}"`);
@@ -222,18 +231,22 @@ export function checkProjectFiles(files: unknown): asserts files is ProjectFiles
  * @param text The text of the file.
  * @param checkFiles Make sure the project's files are sound, or throw an Error
  *                   that says what is wrong. Default: that they are text.
+ * @param upgrade Make the program of a file from the first version, which kept
+ *                the blocks inside a block as one list, into a program of this
+ *                version. A file of the first version is refused without it.
  */
-export function parseProject(blockSet: BlockSet, text: string, checkFiles: (files: unknown) => asserts files is ProjectFiles = checkProjectFiles): Project {
+export function parseProject(blockSet: BlockSet, text: string, checkFiles: (files: unknown) => asserts files is ProjectFiles = checkProjectFiles, upgrade?: (program: unknown) => unknown): Project {
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
     throw new Error("not a valid block program file");
   }
-  if (typeof data !== "object" || data === null || (data as { blocks?: unknown }).blocks !== VERSION) {
-    throw new Error("not a block program file (or from a newer version)");
-  }
-  const { program, files = {} } = data as { program?: unknown; files?: unknown };
+  const version = typeof data === "object" && data !== null ? (data as { blocks?: unknown }).blocks : undefined;
+  if (version !== VERSION && !(version === 1 && upgrade)) throw new Error("not a block program file (or from a newer version)");
+  const { files = {} } = data as { files?: unknown };
+  let { program } = data as { program?: unknown };
+  if (version === 1) program = upgrade!(program);
   if (isOldLayout(program)) {
     throw new Error("this file was saved by an older version of CADFly, which kept its blocks in a different layout, so this version cannot open it");
   }
@@ -245,5 +258,6 @@ export function parseProject(blockSet: BlockSet, text: string, checkFiles: (file
     delete (block as { at?: unknown }).at;
   }
   for (const script of program) delete (script as { at?: unknown }).at;
-  return { program, files };
+  // a file from before the host had a launch script is still a program of the host
+  return { program: withLaunch(blockSet, program), files };
 }

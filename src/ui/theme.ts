@@ -1,4 +1,3 @@
-import { BlockColor } from "../language/commands/types";
 import { type Tokens, fullHex } from "./tokens";
 
 /**
@@ -120,8 +119,8 @@ export type InfoColors = Record<(typeof INFO_COLOR_NAMES)[number], string>;
 export interface Theme {
   /** What the canvas is filled with, behind everything */
   workspace: string;
-  /** The color of each kind of block, which is also its palette tab's */
-  kinds: Record<BlockColor, string>;
+  /** The color of each category of block, by the name of its token, which is also its palette tab's */
+  kinds: Record<string, string>;
   /** The colors of the blocks, the bars around them, and the palette */
   blocks: BlockColors;
   /** The colors of the box that is typed in */
@@ -144,8 +143,11 @@ export function tokenPart(name: string): string {
  * The theme that the style sheet describes.
  *
  * @param read Reads a token of the style sheet by name.
+ * @param categoryTokens The tokens that color the categories of blocks, which
+ *                       are the names of custom properties without the dashes
+ *                       (`cat-shapes` is `--cat-shapes`).
  */
-export function themeFromTokens(read: Tokens): Theme {
+export function themeFromTokens(read: Tokens, categoryTokens: readonly string[]): Theme {
   const color = (name: string) => fullHex(read(name));
   // a faded block is drawn with its kind's color and a see-through suffix, which only works on a color that has none
   const opaqueColor = (name: string) => {
@@ -157,7 +159,7 @@ export function themeFromTokens(read: Tokens): Theme {
     Object.fromEntries(names.map((name) => [name, color(`--${prefix}-${tokenPart(name)}`)])) as Record<N, string>;
   return {
     workspace: color("--workspace"),
-    kinds: Object.fromEntries(Object.values(BlockColor).map((kind) => [kind, opaqueColor(`--cat-${kind}`)])) as Record<BlockColor, string>,
+    kinds: Object.fromEntries(categoryTokens.map((token) => [token, opaqueColor(`--${token}`)])),
     blocks: group("block", BLOCK_COLOR_NAMES),
     field: group("field", FIELD_COLOR_NAMES),
     list: group("list", LIST_COLOR_NAMES),

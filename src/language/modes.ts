@@ -1,4 +1,5 @@
-import { type BlockSet, type CommandDef, canDisable, canHide } from "./commands";
+import { type BlockSet, canDisable, canHide } from "./commands";
+import type { BlockTypeDef, PaletteEntry } from "./definitions";
 import { allBlocks, canStartNamedScript } from "./program";
 import type { Block, Program } from "./types";
 
@@ -74,15 +75,15 @@ export function canDropFree(blockSet: BlockSet, mode: ModeSpec | undefined, bloc
 }
 
 /**
- * Does a block show an eye? Only a block of a kind that makes a shape of its
- * own does, and a block that is hidden always has its eye, so that it can be
+ * Does a block show an eye? Only a block of a kind that the host says may be
+ * hidden does, and a block that is hidden always has its eye, so that it can be
  * shown again.
  *
- * @param def The command the block is of.
+ * @param def The block type the block is of.
  * @param mode The mode in use, if any.
  * @param block The block.
  */
-export function showsEye(def: CommandDef, mode: ModeSpec | undefined, block: Block): boolean {
+export function showsEye(def: BlockTypeDef, mode: ModeSpec | undefined, block: Block): boolean {
   return canHide(def) && (block.hidden === true || offersSwitches(mode));
 }
 
@@ -90,11 +91,11 @@ export function showsEye(def: CommandDef, mode: ModeSpec | undefined, block: Blo
  * Does a block show a power switch? Only a block that changes what is inside it
  * can be disabled (and the mode offers the switches).
  *
- * @param def The command the block is of.
+ * @param def The block type the block is of.
  * @param mode The mode in use, if any.
  * @param block The block.
  */
-export function showsPower(def: CommandDef, mode: ModeSpec | undefined, block: Block): boolean {
+export function showsPower(def: BlockTypeDef, mode: ModeSpec | undefined, block: Block): boolean {
   return canDisable(def) && (block.disabled === true || offersSwitches(mode));
 }
 
@@ -108,29 +109,40 @@ export interface UiMode {
   spec: ModeSpec;
 }
 
-/** Does the mode offer this kind of block? With no mode, every kind is offered. */
-export function offers(mode: ModeSpec | undefined, kind: string): boolean {
-  return mode ? mode.blocks.includes(kind) : true;
+/**
+ * Does the mode offer this kind of block? A mode lists palette entries, so a
+ * kind is offered when the entry that has it is. A kind that no entry has is
+ * made only by other blocks, and always is. With no mode, every kind is
+ * offered.
+ *
+ * @param blockSet The block kinds.
+ * @param mode The mode in use, if any.
+ * @param kind The kind of block.
+ */
+export function offers(blockSet: BlockSet, mode: ModeSpec | undefined, kind: string): boolean {
+  const entry = blockSet.entryOf(kind);
+  return mode && entry ? mode.blocks.includes(entry.id) : true;
 }
 
 /**
- * The kinds of block a mode offers, in the palette's order
+ * The palette entries a mode offers, in the palette's order
  *
  * @param blockSet The block kinds.
  * @param mode The mode in use, if any.
  */
-export function offeredKinds(blockSet: BlockSet, mode: ModeSpec | undefined): string[] {
-  return blockSet.commands.filter((c) => offers(mode, c.id)).map((c) => c.id);
+export function offeredEntries(blockSet: BlockSet, mode: ModeSpec | undefined): PaletteEntry[] {
+  return blockSet.palette.filter((e) => !mode || mode.blocks.includes(e.id));
 }
 
 /**
- * The kinds of block that a program uses and the mode does not offer: they
+ * The palette entries that a program uses and the mode does not offer: they
  * stay in the program, so the person can be told that the mode does not offer
  * them.
  *
+ * @param blockSet The block kinds.
  * @param program The program.
  * @param mode The mode in use, if any.
  */
-export function hiddenKindsUsed(program: Program, mode: ModeSpec | undefined): string[] {
-  return [...new Set(allBlocks(program).filter((b) => !offers(mode, b.kind)).map((b) => b.kind))];
+export function hiddenEntriesUsed(blockSet: BlockSet, program: Program, mode: ModeSpec | undefined): string[] {
+  return [...new Set(allBlocks(program).filter((b) => !offers(blockSet, mode, b.kind)).map((b) => blockSet.entryOf(b.kind)!.id))];
 }

@@ -88,7 +88,7 @@ function drawLayout(pool: PiecePool, shapes: ShapePool | undefined, l: ProgramLa
     const bad = b.block.id === problemId;
     // a hidden block is drawn faded: it is built, but gives nothing to the picture
     const faded = b.block.hidden === true || b.block.disabled === true;
-    const kind = theme.kinds[b.def.color];
+    const kind = theme.kinds[b.token];
     const frame = { fill: faded ? `${kind}${FADED_ALPHA}` : kind, line: bad ? c.problem : faded ? c.frameFadedLine : c.frameLine, lineWidth: bad ? 0.07 : 0.03, boxZ: zIndex(zBase) };
     const outline = shapes && blockOutline(b);
     if (outline) {
@@ -99,11 +99,14 @@ function drawLayout(pool: PiecePool, shapes: ShapePool | undefined, l: ProgramLa
       const first = b.rows[0];
       const last = b.rows[b.rows.length - 1];
       pool.draw({ x: first.x, y: first.y, w: first.w, h: last.y + last.h - first.y, ...frame });
-      if (b.spine) pool.draw({ ...b.spine, ...frame });
+      for (const slot of b.slots) {
+        if (slot.header) pool.draw({ ...slot.header, ...frame });
+        pool.draw({ ...slot.spine, ...frame });
+      }
       if (b.footer) pool.draw({ ...b.footer, ...frame });
     }
-    if (b.empty) pool.draw({ ...b.empty, fill: c.hollowFill, line: c.hollowLine, boxZ: zIndex(zBase) });
-    for (const p of b.parts) if (p.rect !== editing) PART_DRAWERS[p.kind](pool, p, b, zBase, faded, c);
+    for (const slot of b.slots) if (slot.empty) pool.draw({ ...slot.empty, fill: c.hollowFill, line: c.hollowLine, boxZ: zIndex(zBase) });
+    for (const p of [...b.parts, ...b.slots.flatMap((slot) => slot.parts)]) if (p.rect !== editing) PART_DRAWERS[p.kind](pool, p, b, zBase, faded, c);
   }
 }
 
@@ -114,7 +117,7 @@ function drawLayout(pool: PiecePool, shapes: ShapePool | undefined, l: ProgramLa
  * @param c The colors to draw with.
  */
 function bandOf(role: ScriptRole, c: BlockColors): string {
-  return role === ScriptRole.Build ? c.scriptBuild : role === ScriptRole.Named ? c.scriptNamed : c.scriptGlobal;
+  return role === ScriptRole.Build || role === ScriptRole.Launch ? c.scriptBuild : role === ScriptRole.Named ? c.scriptNamed : c.scriptGlobal;
 }
 
 /** How round the corners of a script's frame are (meters) */

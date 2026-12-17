@@ -1,5 +1,5 @@
 import type { BlockSet } from "../../language/commands";
-import { canHold, canHoldInScript, pointLists } from "../../language/program";
+import { canHold, canHoldInScript, childBlocks } from "../../language/program";
 import type { Block, Program, Script } from "../../language/types";
 import type { DropPoint, ProgramLayout } from "./types";
 
@@ -8,12 +8,10 @@ import type { DropPoint, ProgramLayout } from "./types";
  * blocks being dragged, and the one nearest the pointer.
  */
 
-/** What is looked up about a program for every drop point: the kind of each block, whether the blocks inside a block are a list of points, and each script by id */
+/** What is looked up about a program for every drop point: the kind of each block, and each script by id */
 interface Lookup {
   /** The kind of every block, by id */
   kinds: Map<string, string>;
-  /** For every block that holds blocks, the point holder whose list of points they are, if they are one */
-  lists: Map<string, string | null>;
   /** Every script, by id */
   scripts: Map<string, Script>;
 }
@@ -35,9 +33,9 @@ function lookupFor(program: Program): Lookup {
   if (!found) {
     const kinds = new Map<string, string>();
     /** Remember the kind of every block, and of those inside it. */
-    const note = (bs: Block[]) => bs.forEach((b) => (kinds.set(b.id, b.kind), note(b.inner ?? [])));
+    const note = (bs: Block[]) => bs.forEach((b) => (kinds.set(b.id, b.kind), note(childBlocks(b))));
     note(program.flatMap((s) => s.blocks));
-    found = { kinds, lists: pointLists(program), scripts: new Map(program.map((s) => [s.id, s])) };
+    found = { kinds, scripts: new Map(program.map((s) => [s.id, s])) };
     lookups.set(program, found);
   }
   return found;
@@ -47,8 +45,8 @@ function lookupFor(program: Program): Lookup {
  * Which drop points would take these blocks: the ones where every block, and
  * everything inside it, is allowed in the place that the point is in (inside a
  * holder, what that holder may hold; directly in a script, what that script may
- * hold). What is inside a block counts, because a `repeat` of points may go
- * among points and a `repeat` of shapes among shapes, and no other way round.
+ * hold). What is inside a block counts too, since the slots it is in must take
+ * it.
  *
  * @param blockSet The block kinds.
  * @param layout The layout whose points are to be chosen from.
@@ -57,9 +55,9 @@ function lookupFor(program: Program): Lookup {
  * @param blocks The blocks being dragged, with the blocks inside them.
  */
 export function acceptingPoints(blockSet: BlockSet, layout: ProgramLayout, program: Program, blocks: Block[]): DropPoint[] {
-  const { kinds: parentKind, lists, scripts } = lookupFor(program);
+  const { kinds: parentKind, scripts } = lookupFor(program);
   return layout.dropPoints.filter((a) => {
-    if ("parentId" in a) return canHold(blockSet, blocks, parentKind.get(a.parentId) ?? "", lists.get(a.parentId) ?? null);
+    if ("parentId" in a) return canHold(blockSet, blocks, parentKind.get(a.parentId) ?? "", a.slotId);
     const script = scripts.get(a.scriptId);
     return !!script && canHoldInScript(blockSet, blocks, script);
   });

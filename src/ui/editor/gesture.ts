@@ -26,7 +26,7 @@ export enum TouchKind {
 }
 
 /** What a touch landed on. */
-export type Touched = { kind: TouchKind.Palette; blockKind: string } | { kind: TouchKind.Work; hit: Hit } | { kind: TouchKind.Chip; action: ChipAction; blockId: string } | { kind: TouchKind.Empty };
+export type Touched = { kind: TouchKind.Palette; entryId: string } | { kind: TouchKind.Work; hit: Hit } | { kind: TouchKind.Chip; action: ChipAction; blockId: string } | { kind: TouchKind.Empty };
 
 /** A finger (or the mouse) that is down */
 export interface Press {
@@ -47,6 +47,12 @@ export interface Press {
 export interface Drag {
   /** The blocks being carried, in order. */
   blocks: Block[];
+  /**
+   * The forms the blocks may take, in order, when they are new and a palette
+   * entry makes a different block type in a different place: `blocks` is the
+   * one that fits where they would land (the first until they are near a place).
+   */
+  forms?: Block[][];
   /**
    * The program the blocks started from, as the host had it. If the host's
    * program is no longer this one when the blocks are dropped, they would be
@@ -204,7 +210,7 @@ export function carriedTo(g: Gesture, pointer: Point): Gesture {
  * @param plan Where they would land.
  */
 export function aimedAt(g: Gesture, plan: DropPlan): Gesture {
-  return g.kind === GestureKind.Carrying ? { ...g, drag: { ...g.drag, snap: plan.snap, newScript: plan.newScript } } : g;
+  return g.kind === GestureKind.Carrying ? { ...g, drag: { ...g.drag, blocks: plan.blocks ?? g.drag.blocks, snap: plan.snap, newScript: plan.newScript } } : g;
 }
 
 /**

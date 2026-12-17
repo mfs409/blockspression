@@ -10,6 +10,8 @@ export enum Severity {
   Error = "error",
   /** The program works, but something is probably not what was meant */
   Warning = "warning",
+  /** Not a problem: something the runner found out about the block */
+  Info = "info",
 }
 
 /** One thing to say about a block of a program */

@@ -1,9 +1,9 @@
 import { createBlock, dropBlocks as dropIntoProgram, insertBlocks, moveScriptTo, setScriptFold, takeBlock } from "../../language/edit";
-import { blocksWithin, findBlock } from "../../language/program";
+import { blocksWithin } from "../../language/program";
 import type { Point, Program } from "../../language/types";
 import { HitKind, hit } from "../layout";
 import { allowsScripts } from "../../language/modes";
-import { deletedMessage, dropPlan, isStale, newScriptMessage, sameValue } from "../rules";
+import { deletedMessage, dropPlanAmong, formsOf, isStale, newScriptMessage, sameValue } from "../rules";
 import type { Actions } from "./actions";
 import { PALETTE_GRAB, PROBLEM_REVEAL, SNAP, inWorkspace, overTrash } from "./geometry";
 import {
@@ -58,7 +58,7 @@ export function retarget(ctx: EditorContext) {
   const d = g.drag;
   const corner = { x: d.pointer.x + d.grabOffset.dx, y: d.pointer.y + d.grabOffset.dy + st.scrollY };
   // near nothing to join, a drop in the workspace starts a global script of its own, right there, if that is allowed; otherwise the blocks go back
-  st.gesture = aimedAt(g, dropPlan(host.blockSet, st.layout, d.programWithout, d.blocks, corner, inWorkspace(d.pointer, ctx.frame()) && !overTrash(d.pointer, ctx.minTarget(), ctx.frame()), host.mode?.(), SNAP));
+  st.gesture = aimedAt(g, dropPlanAmong(host.blockSet, st.layout, d.programWithout, d.forms ?? [d.blocks], corner, inWorkspace(d.pointer, ctx.frame()) && !overTrash(d.pointer, ctx.minTarget(), ctx.frame()), host.mode?.(), SNAP));
 }
 
 /**
@@ -107,29 +107,29 @@ export class PointerHandlers {
   }
 
   /**
-   * Start carrying blocks: a new block of this kind from the palette, or an
-   * existing block taken out of the program (and what is inside it). Does
-   * nothing for a block that is part of another, which cannot be pulled out.
+   * Start carrying blocks: a new block from a palette entry (in the form that
+   * fits where it lands), or an existing block taken out of the program (and
+   * what is inside it).
    *
-   * @param blockKind The kind to make, when the drag started on the palette.
+   * @param entryId The palette entry to make a block of, when the drag started on the palette.
    * @param blockId The block to take, when the drag started on a block.
    * @param p Where the pointer is.
    */
-  private startCarrying(blockKind: string | undefined, blockId: string | undefined, p: Point) {
+  private startCarrying(entryId: string | undefined, blockId: string | undefined, p: Point) {
     const program = this.host.program();
     let drag: Drag | undefined;
-    if (blockKind) {
-      const blocks = [createBlock(this.host.blockSet, program, blockKind)];
-      drag = { blocks, startedFrom: program, programWithout: program, grabOffset: PALETTE_GRAB, pointer: p };
+    if (entryId) {
+      const { blockSet } = this.host;
+      const kinds = blockSet.entry(entryId)?.variants ?? [entryId];
+      const forms = kinds.map((kind) => [createBlock(blockSet, program, kind)]);
+      drag = { blocks: forms[0], forms, startedFrom: program, programWithout: program, grabOffset: PALETTE_GRAB, pointer: p };
     } else if (blockId) {
-      // the sections of a solid and the ends of a loft are parts of it: they cannot be pulled out (a drag there scrolls instead)
-      const kind = findBlock(program, blockId)?.block.kind;
-      if (kind !== undefined && this.host.blockSet.command(kind)?.automatic) return;
       const taken = takeBlock(program, blockId);
       if (!taken.blocks.length) return;
       // where the block was drawn, in screen coordinates
       const was = this.st.layout.blocks.find((b) => b.block.id === blockId)!.bounds;
-      drag = { blocks: taken.blocks, startedFrom: program, programWithout: taken.program, grabOffset: { dx: was.x - p.x, dy: was.y - this.st.scrollY - p.y }, pointer: p };
+      const forms = formsOf(this.host.blockSet, taken.blocks);
+      drag = { blocks: taken.blocks, ...(forms.length > 1 ? { forms } : {}), startedFrom: program, programWithout: taken.program, grabOffset: { dx: was.x - p.x, dy: was.y - this.st.scrollY - p.y }, pointer: p };
     }
     if (drag) {
       this.st.selected = undefined; // a block that is picked up is no longer the one that was tapped
@@ -194,7 +194,7 @@ export class PointerHandlers {
       if ("scriptId" in d.snap) next = setScriptFold(next, d.snap.scriptId, false);
     }
     else if (d.newScript) {
-      next = insertBlocks(d.programWithout, { newScript: true }, d.blocks);
+      next = insertBlocks(this.host.blockSet, d.programWithout, { newScript: true }, d.blocks);
       startedScript = true;
     }
     // dropped nowhere: put back as it was
@@ -280,7 +280,7 @@ export class PointerHandlers {
     if (g.kind !== GestureKind.Pressing) return;
     this.st.gesture = markMoved(g);
     const t = g.press.touched;
-    if (t.kind === TouchKind.Palette) this.startCarrying(t.blockKind, undefined, g.press.at);
+    if (t.kind === TouchKind.Palette) this.startCarrying(t.entryId, undefined, g.press.at);
     else if (t.kind === TouchKind.Work) {
       // a script's header takes hold of the whole script (where scripts are a thing: otherwise it scrolls, like empty space); anything else is a block
       if ("scriptId" in t.hit && HEADER_HITS.has(t.hit.kind)) this.startMovingScript(t.hit.scriptId, g.press.at);

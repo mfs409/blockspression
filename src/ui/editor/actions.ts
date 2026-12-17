@@ -1,9 +1,11 @@
 import { BlockFlag, addScript, createBlock, insertBlocks, removeScript, setArg, setFlag, setScriptFold, setScriptInputs, setScriptName, takeBlock, unfoldTo } from "../../language/edit";
-import { allBlocks, blocksWithin, findBlock, freshScriptName } from "../../language/program";
+import { allBlocks, blocksWithin, findBlock, findLaunchIndex, freshScriptName } from "../../language/program";
+import { ScriptKind } from "../../language/types";
+import { namesGiven } from "../../language/names";
 import { type Hit, HitKind, PartKind, type Rect, ScriptHeaderKind } from "../layout";
 import { deletedMessage, isTypedInto, sameValue } from "../rules";
 import { FIELD_REVEAL, PROBLEM_REVEAL, SCRIPT_CHIP_TEXT_SIZE } from "./geometry";
-import { ChipAction, canSelect } from "./chip";
+import { ChipAction } from "./chip";
 import { TouchKind, type Touched } from "./gesture";
 import type { EditorContext } from "./types";
 
@@ -57,7 +59,7 @@ export class Actions {
     // a tap anywhere is the end of the edit of the field that is open, as it is when the focus moves
     this.ctx.closePopups();
     const before = this.st.selected;
-    if (t.kind === TouchKind.Palette) this.appendBlock(t.blockKind);
+    if (t.kind === TouchKind.Palette) this.appendEntry(t.entryId);
     else if (t.kind === TouchKind.Work) this.tapWork(t.hit);
     else if (t.kind === TouchKind.Chip) this.pressChip(t.action, t.blockId);
     // a tap on anything but a block, or on the bar, takes the bar away
@@ -110,7 +112,7 @@ export class Actions {
     const opened = unfoldTo(program, id);
     if (!sameValue(opened, program)) this.host.change(opened, { undoable: false });
     const block = this.st.layout.blocks.find((b) => b.block.id === id);
-    if (!block || !canSelect(this.host.blockSet, block.block.kind)) return;
+    if (!block) return;
     this.st.selected = id;
     this.ctx.reveal(block.bounds, PROBLEM_REVEAL);
     this.ctx.render();
@@ -137,27 +139,37 @@ export class Actions {
   }
 
   /**
-   * Tapping a block in the palette adds it at the end (a sketch piece goes into
-   * the last sketch)
+   * Tapping an entry in the palette adds its block at the end of the program,
+   * or, for a block that cannot be in a script (a point), at the end of the
+   * last slot, anywhere, that takes one.
    */
-  private appendBlock(kind: string) {
+  private appendEntry(entryId: string) {
+    const { blockSet } = this.host;
     const program = this.host.program();
-    const def = this.host.blockSet.command(kind)!;
-    const fresh = createBlock(this.host.blockSet, program, kind);
-    if (!def.piece) {
-      this.host.change(insertBlocks(program, { end: true }, [fresh]));
+    const entry = blockSet.entry(entryId);
+    if (!entry) return;
+    const inScript = entry.variants.find((v) => blockSet.acceptsInScript(ScriptKind.Build, v));
+    if (inScript !== undefined) {
+      this.host.change(insertBlocks(blockSet, program, { end: true }, [createBlock(blockSet, program, inScript)]));
       return;
     }
-    // the last block, anywhere, that can hold this piece
-    const holder = allBlocks(program).findLast((b) => this.host.blockSet.command(b.kind)?.inner?.includes(kind));
-    if (holder) {
-      this.host.change(insertBlocks(program, { parentId: holder.id, index: holder.inner?.length ?? 0 }, [fresh]));
+    // a block of the launch script (the settings that are fixed for the whole run) goes at the end of it
+    const launch = program[findLaunchIndex(program)];
+    const inLaunch = launch && entry.variants.find((v) => blockSet.acceptsInScript(ScriptKind.Launch, v));
+    if (launch && inLaunch !== undefined) {
+      this.host.change(insertBlocks(blockSet, program, { scriptId: launch.id, index: launch.blocks.length }, [createBlock(blockSet, program, inLaunch)]));
       return;
     }
-    // a solid made without a faces section (some other way, say) gets one when its first face is added
-    const solid = kind === "face" ? allBlocks(program).findLast((b) => b.kind === "solid") : undefined;
-    if (solid) this.host.change(insertBlocks(program, { parentId: solid.id, index: solid.inner?.length ?? 0 }, [{ ...createBlock(this.host.blockSet, program, "faces"), inner: [fresh] }]));
-    else this.host.notify?.(`A ${def.word} goes inside ${def.partOf ?? "a sketch"}: put one in the program first.`);
+    // the last block, anywhere, that has a slot that takes one of them
+    for (const holder of allBlocks(program).reverse()) {
+      const slot = blockSet.slotsOf(holder.kind).find((s) => entry.variants.some((v) => s.accepts.includes(v)));
+      if (!slot) continue;
+      const kind = entry.variants.find((v) => slot.accepts.includes(v))!;
+      this.host.change(insertBlocks(blockSet, program, { parentId: holder.id, slotId: slot.id, index: holder.slots?.[slot.id]?.length ?? 0 }, [createBlock(blockSet, program, kind)]));
+      return;
+    }
+    const holders = [...new Set(entry.variants.flatMap((v) => blockSet.holdersOf(v).map((h) => h.word)))];
+    this.host.notify?.(`A ${blockSet.type(entry.variants[0])?.word} goes inside ${holders.length ? `a ${holders.join(" or ")}` : "another block"}: put one in the program first.`);
   }
 
   /**
@@ -300,8 +312,8 @@ export class Actions {
   }
 
   /**
-   * Open the editor for a block's field where it is, or the files menu for a
-   * file field.
+   * Open the editor for a block's field where it is, or a menu for an asset
+   * field.
    *
    * @param h The field that was tapped.
    */
@@ -310,17 +322,20 @@ export class Actions {
     if (!block) return;
     const where = () => this.st.layout.blocks.find((b) => b.block.id === h.blockId)?.parts.find((p) => p.param?.id === h.param.id)?.rect;
     const pick = (name: string) => this.host.change(setArg(this.host.program(), h.blockId, h.param.id, name));
-    if (h.param.type.kind === "file" && this.host.pickFile) {
-      // the page has a menu of its own for the project's files
-      this.host.pickFile(String(block.args[h.param.id] ?? h.param.default), pick);
+    const type = h.param.type;
+    if (type.kind === "asset" && this.host.pickAsset) {
+      // the page has a menu of its own for the project's assets
+      this.host.pickAsset(type.assetKind, String(block.args[h.param.id] ?? h.param.default), pick);
       return;
     }
-    // a file field is a drop-down of the files there are
+    // an asset field is a drop-down of the assets there are, and a pick of names a drop-down of the names there are
+    const names = type.kind === "asset" ? (this.host.assets?.(type.assetKind) ?? []) : type.kind === "ref" ? namesGiven(this.host.blockSet, this.host.program(), type.namespace, h.blockId) : [];
+    const current = String(block.args[h.param.id] ?? h.param.default);
     const param =
-      h.param.type.kind === "file"
-        ? { ...h.param, type: { kind: "choice" as const, options: [{ value: "", label: "(choose a file)" }, ...(this.host.files?.() ?? []).map((name) => ({ value: name, label: name }))] } }
+      type.kind === "asset" || type.kind === "ref"
+        ? { ...h.param, type: { kind: "choice" as const, options: [{ value: "", label: type.kind === "asset" ? "(choose a file)" : "(choose a name)" }, ...[...new Set([...names, ...(current !== "" ? [current] : [])])].map((name) => ({ value: name, label: name }))] } }
         : h.param;
-    const value = String(block.args[h.param.id] ?? h.param.default);
+    const value = current;
     const onCommit = (v: string) => this.host.change(setArg(this.host.program(), h.blockId, h.param.id, v));
     const onTab = (direction: 1 | -1) => this.tabFrom(h.blockId, h.param.id, direction);
     const canTab = (direction: 1 | -1) => this.nextField(h.blockId, h.param.id, direction) !== undefined;
@@ -373,7 +388,7 @@ export class Actions {
       this.openField(h);
     } else if (h.kind === HitKind.Block) {
       const block = this.blockNow(h.blockId);
-      if (block && canSelect(this.host.blockSet, block.kind)) {
+      if (block) {
         this.st.selected = h.blockId;
         this.ctx.render();
       }

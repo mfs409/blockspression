@@ -584,8 +584,8 @@ export class Editor {
    * A block of a palette that is a page element was tapped: it is added at the
    * end of the program.
    */
-  tapPalette(blockKind: string) {
-    this.actions.onTap({ kind: TouchKind.Palette, blockKind });
+  tapPalette(entryId: string) {
+    this.actions.onTap({ kind: TouchKind.Palette, entryId });
   }
 
   /**
@@ -595,12 +595,12 @@ export class Editor {
    * adds it at the end).
    *
    * @param pointerId The pointer that is down.
-   * @param blockKind The kind of block.
+   * @param entryId The palette entry.
    * @param x The pointer's place on the page.
    * @param y The pointer's place on the page.
    */
-  beginPaletteDrag(pointerId: number, blockKind: string, x: number, y: number) {
-    this.forced = { kind: TouchKind.Palette, blockKind };
+  beginPaletteDrag(pointerId: number, entryId: string, x: number, y: number) {
+    this.forced = { kind: TouchKind.Palette, entryId };
     this.gestures.adopt(pointerId, x, y);
   }
 

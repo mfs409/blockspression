@@ -86,6 +86,12 @@ export enum RunOutcome {
   Patched = "patched",
   /** The program ran as before: nothing in it changed what happens */
   Unchanged = "unchanged",
+  /**
+   * It was running, and what is fixed for the whole run (the launch script)
+   * changed, so it began again from scratch: the runner says so, then starts
+   * over, and says `Ready` when it has
+   */
+  Relaunched = "relaunched",
   /** It was not run, though it was fine: the message asked only for a check */
   NotRun = "notRun",
   /** It was not run because it has errors; what ran before keeps running */
@@ -106,6 +112,13 @@ export interface ResultMessage {
   diagnostics: readonly Diagnostic[];
   /** What was done with the program */
   outcome: RunOutcome;
+  /**
+   * The names the runner knows, by namespace, for the menus of fields that
+   * pick a name. When it is there, the editor offers these in place of the
+   * names it finds in the program, which is how a runner with its own scoping
+   * rules says what is visible.
+   */
+  names?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** A problem that came up while running, in the same shape as the others */

@@ -1,9 +1,10 @@
-import { type BlockSet, POINT_LIST_FLOW } from "../../language/commands";
+import type { BlockSet } from "../../language/commands";
+import type { SlotDef } from "../../language/definitions";
 import type { ListPoint } from "../../language/program";
 import type { Block, Program, Script } from "../../language/types";
 import { flowGroups, headerGroups } from "./header";
 import { HEADER_GAP, hasHeader, layoutScriptHeader } from "./scripts";
-import type { BlockLayout, LayoutOptions, Metrics, ProgramLayout, ScriptLayout } from "./types";
+import type { BlockLayout, LayoutOptions, Metrics, Part, ProgramLayout, Rect, ScriptLayout, SlotLayout } from "./types";
 import { DEFAULT_METRICS, PartKind } from "./types";
 
 /**
@@ -24,9 +25,17 @@ interface Context {
   out: ProgramLayout;
 }
 
-/** The list place for a list of blocks inside `parentId`, or in the script `scriptId` if that is null */
-function listPoint(parentId: string | null, scriptId: string, index: number): ListPoint {
-  return parentId !== null ? { parentId, index } : { scriptId, index };
+/** Where a list of blocks is: in a slot of a block, or at the top of a script. */
+interface ListHome {
+  /** The block that holds the list, or null at the top of a script. */
+  parentId: string | null;
+  /** The slot of that block that the list is. */
+  slotId: string | null;
+}
+
+/** The list place for a list of blocks in `home`, or in the script `scriptId` if that is the top of a script */
+function listPoint(home: ListHome, scriptId: string, index: number): ListPoint {
+  return home.parentId !== null ? { parentId: home.parentId, slotId: home.slotId!, index } : { scriptId, index };
 }
 
 /**
@@ -36,30 +45,75 @@ function listPoint(parentId: string | null, scriptId: string, index: number): Li
  *
  * @param ctx The layout being built.
  * @param blocks The blocks to lay out.
- * @param parentId The block they are inside of, or null at the top of a script.
+ * @param home Where the list is: the block and slot it is in, or the top of a script.
  * @param scriptId The id of the script they are in, for the drop points.
  * @param x Where their left edge is.
  * @param y Where the top of the first one is.
  * @param width How wide they may be.
  * @param baseAt The position of the base among them (a subtract's first shape),
  *               which is labeled as such; -1 if there is none.
- * @param numbering Do numbered blocks (a vertex) show their place in the list as
- *                  their number? Not inside a repeat or if, nor beside one,
- *                  because it can make several points from one block.
+ * @param numberPrefix What the number of a numbered block (a vertex) starts
+ *                     with, when the list numbers its blocks. Not beside a
+ *                     block that holds others (a repeat), because it can make
+ *                     several points from one block.
  */
-function layoutList(ctx: Context, blocks: Block[], parentId: string | null, scriptId: string, x: number, y: number, width: number, baseAt = -1, numbering = true) {
+function layoutList(ctx: Context, blocks: Block[], home: ListHome, scriptId: string, x: number, y: number, width: number, baseAt = -1, numberPrefix?: string) {
   let right = x;
-  ctx.out.dropPoints.push({ ...listPoint(parentId, scriptId, 0), x, y });
-  // where a repeat or if makes some of the points, a block's place in the list is not its number
-  const numbered = numbering && !blocks.some((k) => k.kind === "repeat" || k.kind === "if");
+  ctx.out.dropPoints.push({ ...listPoint(home, scriptId, 0), x, y });
+  // where a block that holds others makes some of the points, a block's place in the list is not its number
+  const numbered = numberPrefix !== undefined && !blocks.some((k) => ctx.blockSet.isHolder(k.kind));
   blocks.forEach((b, i) => {
-    const ordinal = numbered && ctx.blockSet.command(b.kind)?.numbered !== undefined ? blocks.slice(0, i + 1).filter((k) => k.kind === b.kind).length : 0;
-    const placed = layoutBlock(ctx, b, scriptId, x, y, width, i === baseAt, ordinal);
+    const ordinal = numbered ? blocks.slice(0, i + 1).filter((k) => k.kind === b.kind).length : 0;
+    const placed = layoutBlock(ctx, b, scriptId, x, y, width, i === baseAt, ordinal, numberPrefix);
     y = placed.bottom;
     right = Math.max(right, placed.right);
-    ctx.out.dropPoints.push({ ...listPoint(parentId, scriptId, i + 1), x, y });
+    ctx.out.dropPoints.push({ ...listPoint(home, scriptId, i + 1), x, y });
   });
   return { bottom: y, right };
+}
+
+/**
+ * Lay out one slot of a block: the strip that labels it (when the block has
+ * several slots, or the slot has a label of its own), and the blocks in it
+ * indented under the strip. Gives the layout of the slot, the y below it and
+ * the furthest right it reaches. The strip and the empty gap are as wide as the
+ * slot is for now: the caller makes them as wide as the whole block.
+ *
+ * @param ctx The layout being built.
+ * @param block The block that has the slot.
+ * @param slot The slot.
+ * @param several Does the block have more than one slot?
+ * @param scriptId The id of the script the block is in.
+ * @param x Where the block's left edge is.
+ * @param y Where the slot starts.
+ * @param width How wide the block may be.
+ */
+function layoutSlot(ctx: Context, block: Block, slot: SlotDef, several: boolean, scriptId: string, x: number, y: number, width: number) {
+  const { m } = ctx;
+  const kids = block.slots?.[slot.id] ?? [];
+  const parts: Part[] = [];
+  let header: Rect | undefined;
+  let top = y;
+  if (several || slot.label !== undefined) {
+    header = { x, y, w: m.foldW, h: m.slotH };
+    top = y + m.slotH;
+    const label = slot.label ?? slot.id;
+    const labelW = ctx.opts.measure(label);
+    parts.push({ kind: PartKind.Label, rect: { x: x + m.padX, y, w: labelW, h: m.slotH }, text: label });
+    if (slot.button?.when(block)) {
+      const w = ctx.opts.measure(slot.button.label) + 2 * m.chipPad;
+      const h = m.slotH * 0.9;
+      parts.push({ kind: PartKind.Button, rect: { x: x + m.padX + labelW + m.gap, y: y + (m.slotH - h) / 2, w, h }, text: slot.button.label, buttonId: slot.button.id });
+    }
+    header.w = Math.max(header.w, ...parts.map((p) => p.rect.x + p.rect.w - x + m.padX));
+  }
+  // the first block that makes something is the base, when the slot says so
+  const baseAt = slot.baseFirst ? kids.findIndex((k) => ctx.blockSet.type(k.kind)?.editor?.hideable) : -1;
+  const inner = layoutList(ctx, kids, { parentId: block.id, slotId: slot.id }, scriptId, x + m.indent, top, width - m.indent, baseAt, slot.numbered);
+  const end = kids.length ? inner.bottom : top + m.emptyH;
+  const layout: SlotLayout = { slotId: slot.id, header, parts, spine: { x, y: top, w: m.indent, h: end - top } };
+  if (!kids.length) layout.empty = { x: x + m.indent, y: top, w: m.indent + 0.6, h: m.emptyH };
+  return { layout, bottom: end, right: Math.max(inner.right, header ? x + header.w : 0) };
 }
 
 /**
@@ -75,13 +129,14 @@ function layoutList(ctx: Context, blocks: Block[], parentId: string | null, scri
  * @param isBase Is it the base of its parent (labeled "base:")?
  * @param ordinal For a numbered block (a vertex), its place among the blocks of
  *                its kind in its list, counting from 1; otherwise 0.
+ * @param numberPrefix What the number starts with.
  */
-function layoutBlock(ctx: Context, block: Block, scriptId: string, x: number, y: number, width: number, isBase: boolean, ordinal: number) {
+function layoutBlock(ctx: Context, block: Block, scriptId: string, x: number, y: number, width: number, isBase: boolean, ordinal: number, numberPrefix?: string) {
   const { opts, m, out } = ctx;
-  const def = ctx.blockSet.command(block.kind);
-  if (!def) throw new Error(`no such command: ${block.kind}`);
+  const def = ctx.blockSet.type(block.kind);
+  if (!def) throw new Error(`no such block type: ${block.kind}`);
 
-  const { groups, folded, captionParam, captionText } = headerGroups(block, def, opts, m, width, isBase, ordinal);
+  const { groups, folded, captionParam, captionText } = headerGroups(block, def, opts, m, width, isBase, ordinal, numberPrefix);
   const top = y;
   if (captionText) y += m.captionH;
   const { parts, rowCount, usedMax } = flowGroups(groups, x, y, width, m);
@@ -89,27 +144,34 @@ function layoutBlock(ctx: Context, block: Block, scriptId: string, x: number, y:
   const rowW = folded ? usedMax : Math.min(width, Math.max(usedMax, 1.2));
   const rows = Array.from({ length: rowCount }, (_, r) => ({ x, y: y + r * m.rowH, w: rowW, h: m.rowH }));
   const headerBottom = y + rowCount * m.rowH;
-  const layout: BlockLayout = { block, def, rows, parts, bounds: { x, y: top, w: rowW, h: headerBottom - top } };
+  const layout: BlockLayout = { block, def, token: ctx.blockSet.category(def.category)?.token ?? def.category, rows, parts, slots: [], bounds: { x, y: top, w: rowW, h: headerBottom - top } };
   out.blocks.push(layout);
   out.top = Math.min(out.top, top);
 
   // ---- what is inside a C-shaped block ----
   let bottom = headerBottom;
+  const slotDefs = ctx.blockSet.slotsOf(block.kind);
   if (folded) {
     // just the button: nothing of what is inside is laid out, and nothing can
     // be dropped in
-  } else if (def.inner) {
-    const kids = block.inner ?? [];
-    const baseAt = def.baseFirst ? kids.findIndex((k) => ctx.blockSet.command(k.kind)?.shape) : -1;
-    const inner = layoutList(ctx, kids, block.id, scriptId, x + m.indent, headerBottom, width - m.indent, baseAt, !POINT_LIST_FLOW.includes(block.kind));
-    const innerEnd = kids.length ? inner.bottom : headerBottom + m.emptyH;
+  } else if (slotDefs.length) {
+    let at = headerBottom;
+    let reach = rowW;
+    for (const slot of slotDefs) {
+      const placed = layoutSlot(ctx, block, slot, slotDefs.length > 1, scriptId, x, at, width);
+      layout.slots.push(placed.layout);
+      reach = Math.max(reach, placed.right - x);
+      at = placed.bottom;
+    }
     // as wide as the header, or as the widest thing inside, or as an empty
     // slot needs
-    const fullW = Math.max(rowW, inner.right - x, kids.length ? 0 : m.indent + 0.6);
-    if (!kids.length) layout.empty = { x: x + m.indent, y: headerBottom, w: fullW - m.indent, h: m.emptyH };
-    layout.spine = { x, y: headerBottom, w: m.indent, h: innerEnd - headerBottom };
-    layout.footer = { x, y: innerEnd, w: fullW, h: m.footH };
-    bottom = innerEnd + m.footH;
+    const fullW = Math.max(reach, slotDefs.some((s) => !(block.slots?.[s.id]?.length)) ? m.indent + 0.6 : 0);
+    for (const s of layout.slots) {
+      if (s.header) s.header.w = fullW;
+      if (s.empty) s.empty.w = fullW - m.indent;
+    }
+    layout.footer = { x, y: at, w: fullW, h: m.footH };
+    bottom = at + m.footH;
     layout.bounds = { x, y: top, w: fullW, h: bottom - top };
   }
   out.bottom = Math.max(out.bottom, bottom);
@@ -199,7 +261,7 @@ export function layoutProgram(blockSet: BlockSet, program: Program, opts: Layout
     rowBottom = y;
     for (const { script, headed, folded } of row) {
       const dropPointsBefore = out.dropPoints.length;
-      const inner = layoutList(ctx, folded ? [] : script.blocks, null, script.id, x, y, Math.max(opts.width - (x - opts.x), 3));
+      const inner = layoutList(ctx, folded ? [] : script.blocks, { parentId: null, slotId: null }, script.id, x, y, Math.max(opts.width - (x - opts.x), 3));
       // nothing can be dropped among hidden blocks: a folded script takes them at its end, from its strip
       if (folded) out.dropPoints.length = dropPointsBefore;
       rowBottom = Math.max(rowBottom, inner.bottom);
@@ -213,7 +275,7 @@ export function layoutProgram(blockSet: BlockSet, program: Program, opts: Layout
       if (folded) {
         layout.strip = { x, y: stripY, w: Math.max(FOLDED_MIN_W, inner.right - x), h: m.foldH };
         out.bottom = Math.max(out.bottom, layout.strip.y + layout.strip.h);
-        out.dropPoints.push({ ...listPoint(null, script.id, script.blocks.length), x, y: stripY });
+        out.dropPoints.push({ ...listPoint({ parentId: null, slotId: null }, script.id, script.blocks.length), x, y: stripY });
       }
       out.scripts.push(layout);
       // the next frame in the row starts after this one, and its blocks a little in from it
