@@ -26,6 +26,14 @@ export interface WalkthroughHost {
    * @returns Undefined when it is not on the page (a closed palette, say), and then the guide just talks.
    */
   locate(target: string): PageRect | undefined;
+  /**
+   * A step that points at something has begun: bring it into sight if the page
+   * has to scroll or open something for that. Called once for each step, and
+   * not again when the person moves the card or the window changes.
+   *
+   * @param target The name the step points at.
+   */
+  reveal?(target: string): void;
 }
 
 /** The room left between the card and what it points at, and between the card and the page's edge, in CSS pixels */
@@ -243,6 +251,7 @@ export class WalkthroughPlayer {
   /** Show the current step's words, buttons and look, then place them. */
   private show() {
     const step = this.script.steps[this.index];
+    if (step.point !== undefined) this.host.reveal?.(step.point);
     const look: GuideLook | undefined = (step.speaker === undefined ? undefined : this.script.guides[step.speaker]) ?? this.script.guides.default;
     this.picture.style.display = look?.image ? "block" : "none";
     if (look?.image) {

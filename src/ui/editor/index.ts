@@ -1,8 +1,10 @@
+import { unfoldTo } from "../../language/edit";
 import type { Program } from "../../language/types";
+import type { PageRect } from "../dom";
 import { HitKind, type Measure, type Rect, hit, layoutProgram, metricsForTouch } from "../layout";
 import type { ModeSpec } from "../../language/modes";
 import { PiecePool, ShapePool } from "../pool";
-import { type EdgeZone, edgeScrollSpeed, edgeScrolled, isStale, isTypedInto, scrollNeedsDrawing } from "../rules";
+import { type EdgeZone, edgeScrollSpeed, edgeScrolled, isStale, isTypedInto, sameValue, scrollNeedsDrawing } from "../rules";
 import { type ScreenPoint, canvasMeters } from "../canvaspoint";
 import { type Gestures, onGestures } from "../gestures";
 import type { Surface } from "../surface";
@@ -13,6 +15,7 @@ import type { PopupHost } from "./anchor";
 import { draw } from "./draw";
 import { DropDown, openList, optionAt } from "./dropdown";
 import { InfoPanel } from "./info";
+import { type EditorTarget, TargetKind, targetRect } from "./target";
 import { toWorld } from "./world";
 import { TextInput, editingBox, placeAtPoint, suggestionAt, suggestionList } from "./text";
 import { EDGE_SPEED, EDGE_ZONE, MIN_TARGET_PX, PROBLEM_REVEAL, ROOM_BELOW, TEXT_SIZE, type Frame, type RevealHow, fullFrame, inWorkspace, overTrash, workArea } from "./geometry";
@@ -60,6 +63,7 @@ type ListTouch = { kind: ListTouchKind.None } | { kind: ListTouchKind.Away } | {
  */
 
 export type { EditorHost } from "./types";
+export { type EditorTarget, TargetKind, parseEditorTarget } from "./target";
 
 /**
  * The block editor. It draws a program as blocks (using the block layout to
@@ -153,6 +157,8 @@ export class Editor {
    * under it has not been looked at yet: that is done once a frame
    */
   private hoverAt: { x: number; y: number } | undefined;
+  /** Who is to be told each time the editor has drawn (a guide that rings something, say) */
+  private readonly drawnListeners = new Set<() => void>();
   /** Has the editor been taken apart? */
   private disposed = false;
   /** What undoes what the editor set up on the page and the surface */
@@ -630,6 +636,57 @@ export class Editor {
     this.actions.selectBlock(id);
   }
 
+  /**
+   * Where a place in the workspace is on the page now, for something that
+   * points at it.
+   *
+   * @param target The place.
+   * @returns The rectangle in CSS pixels, or undefined when there is no such place or none of it is in sight.
+   */
+  where(target: EditorTarget): PageRect | undefined {
+    this.flush();
+    const r = targetRect(this.st.layout, this.host.program(), target);
+    if (!r) return undefined;
+    const rect = this.surface.pageRect(r);
+    const view = this.surface.canvas.getBoundingClientRect();
+    const left = Math.max(rect.left, view.left);
+    const top = Math.max(rect.top, view.top);
+    const right = Math.min(rect.left + rect.width, view.right);
+    const bottom = Math.min(rect.top + rect.height, view.bottom);
+    return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : undefined;
+  }
+
+  /**
+   * Bring a place into sight: unfold whatever hides it (a folded script or
+   * block, which is how things are shown and not a change that undo takes back),
+   * and scroll to it if it is not in view. Nothing is selected. A script is
+   * brought into view but not unfolded.
+   *
+   * @param target The place.
+   */
+  show(target: EditorTarget) {
+    if (target.kind !== TargetKind.Script) {
+      const program = this.host.program();
+      const opened = unfoldTo(program, target.id);
+      if (!sameValue(opened, program)) this.host.change(opened, { undoable: false });
+    }
+    this.flush();
+    const r = targetRect(this.st.layout, this.host.program(), target);
+    if (r) this.reveal(r, PROBLEM_REVEAL);
+  }
+
+  /**
+   * Ask to be told each time the editor has drawn, which is when something
+   * that points into the workspace may have to move.
+   *
+   * @param listener What to call.
+   * @returns What stops the telling.
+   */
+  onDrawn(listener: () => void): () => void {
+    this.drawnListeners.add(listener);
+    return () => void this.drawnListeners.delete(listener);
+  }
+
   /** The room the blocks have: all of the canvas */
   private frame(): Frame {
     const { w, h } = this.surface.meters;
@@ -677,6 +734,7 @@ export class Editor {
     this.relayout();
     retarget(this.ctx);
     draw(this.ctx);
+    this.drawnListeners.forEach((listener) => listener());
   }
 
   /**
