@@ -130,7 +130,7 @@ export class WalkthroughPlayer {
     });
     this.dragging(this.card, this.card, () => {}, (e) => e.target instanceof HTMLButtonElement);
     this.tab.setAttribute("aria-label", `Show the guide: ${script.title}`);
-    this.tab.style.cssText += ";position:fixed;display:none;pointer-events:auto;touch-action:none;gap:6px;align-items:center;box-shadow:0 4px 18px #0006;background:var(--chip);color:var(--chip-text);border-color:var(--accent)";
+    this.tab.style.cssText += ";position:fixed;display:none;pointer-events:auto;touch-action:none;gap:10px;align-items:center;padding:4px 14px;box-shadow:0 4px 18px #0006;background:var(--chip);color:var(--chip-text);border-color:var(--accent)";
     this.tab.prepend(this.tabPicture);
     this.dragging(this.tab, this.tab, () => this.unfold());
     // a key press on the button (a press with a pointer is handled above, where it is told from a drag)
